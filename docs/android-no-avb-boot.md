@@ -72,6 +72,7 @@ PABL-FB UEFI 与 `android_ota` 现已在所有 `PcdPablNoAvbSupported == TRUE` �
 - `androidboot.vbmeta.invalidate_on_error=yes`（当顶层未置位 `HASHTREE_DISABLED`、即解析为 `AVB_HASHTREE_ERROR_MODE_RESTART_AND_INVALIDATE` 时按 `avb_append_options()` 规范一并输出）
 - `androidboot.veritymode=enforcing`（顶层置位 `HASHTREE_DISABLED` 时为 `disabled`；因一阶段及需要覆写的二阶段 `fstab` 已剥离 `avb` 挂载标志，上报 `enforcing` 不会触发 `libfs_avb` 挂载报错，同时使 `ro.boot.veritymode` 与原厂一致）
 - `androidboot.veritymode.managed=yes`
+- `androidboot.dp=0x0`（仅当 `StockABL` 或 `vendor_boot` 原始 `bootconfig` 已定义 `androidboot.dp` 且当前处于 `NO_AVB` `GREEN` 模式时覆写，同时对 `cmdline` 中已有的 `androidboot.dp=` 与 `msm_drm.debugpolicy=` 同步归一化为 `0x0`，消除 `apdp` 调试策略激活时透传的 `0x20` 等非零标志；未定义该键的机型不会额外注入，`AVB2` 透传与 `NO_AVB` 真实 ORANGE 模式保持原始值不变）
 
 在真机上，二阶段 `/vendor/etc/fstab.qcom` 会通过只读 EROFS bind mount 生效，保留 `u:object_r:vendor_configs_file:s0` 标签且已剥离 `/dataext` 上的 `avb=vbmeta`，因此 `/dataext`、`/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs`、`/mnt/vendor/spunvm` 以及 `/data` FBE 分区均可正常挂载并进入完整系统。
 
@@ -86,7 +87,7 @@ PABL-FB UEFI 与 `android_ota` 现已在所有 `PcdPablNoAvbSupported == TRUE` �
 1. 失去只读系统分区的 dm-verity 完整性保护：一阶段内存 CPIO 移除了 `system`、`system_ext`、`product`、`vendor`、`vendor_dlkm`、`system_dlkm`、`odm` 的 `avb` 参数，二阶段通过绑定覆写的 `/vendor/etc/fstab.qcom` 剥离了 `/dataext` 的 `avb=vbmeta`，因此系统启动期间不再验证这些分区的块级完整性。
 2. 依赖 `init_boot` 二进制字符串特征与早期临时挂载体：`PatchFirstStageInitExecv()` 需要在一阶段 `init`（或 `ksu-lkm` 模式下的 `init.real`）内匹配 `"/system/bin/init\0"` 以串接 Stage 2；若使用高度定制且不含该路径字面量的一阶段 `init`，则会自动退化为仅覆盖一阶段 `fstab`。Stage 1/2 借用 `/data` 挂载的只读 `erofs` 绑定挂载在安装 `pabl_ota_bridge` 后会在 `post-fs-data` 阶段自动解绑并回收 `loop29`。
 3. 保护虚拟机（pVM / AVF）在 Post-ABL 阶段不可用：原厂前期 UEFI/ABL 在移交控制权之前已推进 Gunyah Resource Manager 里程碑，Post-ABL EDK2 阶段不再注册 `RmVmProtocol`，且当前分区布局无 `pvmfw` 分区。
-4. 硬件密钥证明（Key Attestation）仍反映底层硬件熔丝与早期引导链：尽管用户空间只读属性与 TEE KeyMint 已统一为 `green` / `locked` 且摘要一致，但依赖服务端校验原厂签名链或硬件锁态熔丝的高级别远程认证仍受设备实际解锁硬件状态约束。即使伪回锁的 VBH 已与原厂一致，也只解决其中一个信号，不能据此保证 Play Integrity 的 `DEVICE_INTEGRITY` / `STRONG_INTEGRITY` 判定通过。
+4. 硬件密钥证明（Key Attestation）仍反映底层硬件熔丝与实际锁机状态：在硬件处于真实锁定状态、内置 TEE/RKP 证书未吊销且原厂 `AVB0` 链完整的设备上，对齐上述 KeyMint/SPU 与 `bootconfig` 后可通过硬件级认证（已在小米 15 上实测通过 Play Integrity `MEETS_STRONG_INTEGRITY`）；而在硬件实际处于解锁状态（`IsUnlocked() == TRUE`）或硬件密钥已被吊销的设备上，高级别远程认证仍受底层硬件状态约束。
 5. 早期旧版固件迁移仍需一次性重建加密数据：当前固件的 `vbmeta_system` OEM 公钥固定化与 FRS（`KEYMINT_GENERATE_FRS_AND_UDS` / `0x219`）对齐已打通原厂 `GREEN/Locked/AVB2` 与 `PABL-FB` 之间的双向保数据切换——在同系统版本与安全补丁级别的槽位上，无论是原厂系统直接刷入 `PABL-FB`，还是在 `PABL-FB` 下还原原厂 GPT4 + `boot` + `init_boot` 回到原厂 `AVB2`，均可直接解密既有 `/data` 而无需格式化 `userdata` 或 `metadata`。仅当现有 `/data` 是在 GKI 内核公钥、旧占位密钥或未启用 `KEYMINT_GENERATE_FRS_AND_UDS` 的旧版 `PABL-FB` 下首次初始化封装时，才需要清空重建一次 `metadata` 与 `userdata` 以迁入原厂兼容的密钥上下文；另外还原原厂 GPT4 时需注意当前活动槽位与目标槽位的 `osVersion` / `osPatchLevel` 补丁级别，避免切到较低补丁级别的槽位导致 KeyMint `check_patchlevels` 返回 `-38` 拒绝解封。
 
 ## OEM RoT 一致性验证方法

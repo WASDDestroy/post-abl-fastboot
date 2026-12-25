@@ -638,6 +638,86 @@ CmdlineHasToken (
   return FALSE;
 }
 
+STATIC BOOLEAN
+NormalizeCmdlineKeyToZeroHex (
+  IN OUT CHAR8       *Cmdline,
+  IN     UINTN        CmdlineCap,
+  IN     CONST CHAR8 *KeyEq
+  )
+{
+  STATIC CONST CHAR8 ZeroHex[] = "0x0";
+  CONST UINTN        RepLen = 3U;
+  UINTN              PrefixLen;
+  UINTN              TotalLen;
+  UINTN              Pos = 0;
+  BOOLEAN            Changed = FALSE;
+
+  if (Cmdline == NULL || CmdlineCap == 0 || KeyEq == NULL) {
+    return FALSE;
+  }
+  PrefixLen = AsciiStrLen (KeyEq);
+  if (PrefixLen == 0) {
+    return FALSE;
+  }
+  TotalLen = AsciiStrLen (Cmdline);
+
+  while (Pos < TotalLen) {
+    UINTN TokStart;
+    UINTN TokEnd;
+    UINTN TokLen;
+
+    while (Pos < TotalLen &&
+           (Cmdline[Pos] == ' ' || Cmdline[Pos] == '\t' ||
+            Cmdline[Pos] == '\r' || Cmdline[Pos] == '\n')) {
+      Pos++;
+    }
+    if (Pos >= TotalLen) {
+      break;
+    }
+    TokStart = Pos;
+    while (Pos < TotalLen &&
+           Cmdline[Pos] != ' ' && Cmdline[Pos] != '\t' &&
+           Cmdline[Pos] != '\r' && Cmdline[Pos] != '\n') {
+      Pos++;
+    }
+    TokEnd = Pos;
+    TokLen = TokEnd - TokStart;
+
+    if (TokLen > PrefixLen &&
+        CompareMem (Cmdline + TokStart, KeyEq, PrefixLen) == 0) {
+      UINTN ValOff = TokStart + PrefixLen;
+      UINTN ValLen = TokEnd - ValOff;
+
+      if (!(ValLen == RepLen &&
+            CompareMem (Cmdline + ValOff, ZeroHex, RepLen) == 0)) {
+        if (ValLen >= RepLen) {
+          UINTN Shrink = ValLen - RepLen;
+          CopyMem (Cmdline + ValOff + RepLen,
+                   Cmdline + TokEnd,
+                   TotalLen - TokEnd + 1U);
+          CopyMem (Cmdline + ValOff, ZeroHex, RepLen);
+          TotalLen -= Shrink;
+          Pos = ValOff + RepLen;
+          Changed = TRUE;
+        } else {
+          UINTN Grow = RepLen - ValLen;
+          if (TotalLen + Grow < CmdlineCap) {
+            CopyMem (Cmdline + ValOff + RepLen,
+                     Cmdline + TokEnd,
+                     TotalLen - TokEnd + 1U);
+            CopyMem (Cmdline + ValOff, ZeroHex, RepLen);
+            TotalLen += Grow;
+            Pos = ValOff + RepLen;
+            Changed = TRUE;
+          }
+        }
+      }
+    }
+  }
+
+  return Changed;
+}
+
 STATIC VOID
 AppendBootConfigLineIfUnique (
   IN OUT CHAR8       *Dst,
@@ -3498,6 +3578,24 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
         return EFI_OUT_OF_RESOURCES;
       }
 
+      if (ShouldStripFirstStageAvb (Info) &&
+          !IsNoAvbRealOrangeActive () &&
+          (BootConfigHasKey (mStockAblBootConfig, mStockAblBootConfigLen,
+                             "androidboot.dp") ||
+           BootConfigHasKey ((CONST CHAR8 *)BootconfigAddr,
+                             BootParamlistPtr->VendorBootconfigSize,
+                             "androidboot.dp") ||
+           BootConfigHasKey (BootParamlistPtr->FinalBootConfig,
+                             BootParamlistPtr->FinalBootConfigLen,
+                             "androidboot.dp"))) {
+        CONST CHAR8 *DpZeroLine = "androidboot.dp=0x0";
+        AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                      DpZeroLine, AsciiStrLen (DpZeroLine),
+                                      FALSE);
+        DEBUG ((EFI_D_INFO,
+                "BootLinux: normalized androidboot.dp=0x0 in bootconfig\n"));
+      }
+
       AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
                             (CONST CHAR8 *)BootconfigAddr,
                             BootParamlistPtr->VendorBootconfigSize,
@@ -4308,7 +4406,7 @@ BootLinux (BootInfo *Info)
                                                                     sizeof (RamoopsArgs))));
 
     MergedMaxLen = StockLen + AsciiStrLen (BootHdrCmdLine) +
-                   AsciiStrLen (RamoopsArgs) + 64U;
+                   AsciiStrLen (RamoopsArgs) + 128U;
     MergedCmdLine = AllocateZeroPool (MergedMaxLen);
     if (MergedCmdLine == NULL) {
       DEBUG ((EFI_D_ERROR, "BootLinux: Failed to allocate MergedCmdLine\n"));
@@ -4342,6 +4440,20 @@ BootLinux (BootInfo *Info)
           CopyMem (MergedCmdLine + CurLen, TokenStart, TokenLen);
           MergedCmdLine[CurLen + TokenLen] = '\0';
         }
+      }
+    }
+
+    if (ShouldStripFirstStageAvb (Info) && !IsNoAvbRealOrangeActive ()) {
+      BOOLEAN NormDp = NormalizeCmdlineKeyToZeroHex (MergedCmdLine,
+                                                     MergedMaxLen,
+                                                     "androidboot.dp=");
+      BOOLEAN NormDrm = NormalizeCmdlineKeyToZeroHex (MergedCmdLine,
+                                                      MergedMaxLen,
+                                                      "msm_drm.debugpolicy=");
+      if (NormDp || NormDrm) {
+        DEBUG ((EFI_D_INFO,
+                "BootLinux: normalized cmdline debugpolicy (dp=%u drm=%u)\n",
+                NormDp ? 1U : 0U, NormDrm ? 1U : 0U));
       }
     }
 

@@ -811,6 +811,8 @@ def verify_universal_core(
             b"androidboot.vbmeta.device_state=locked",
             b"androidboot.vbmeta.digest=",
             b"androidboot.vbmeta.invalidate_on_error=yes\x00",
+            b"androidboot.dp=0x0\x00",
+            b"msm_drm.debugpolicy=\x00",
             b"s1-fstab-only\x00",
             b"pabl.erofs\x00",
             b"init.pabl\x00",

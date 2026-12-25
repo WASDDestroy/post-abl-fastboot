@@ -94,7 +94,7 @@ HyperOS 4（如 `haotian` `OS4.0.5.0.XOBCN` 与 `dada` `OS4.0.5.0.XOCCNXM`）一
 - `UFSDxe.efi`（`@0x0AFA8 -> 210080d2fe050094`、`@0x12050 -> e00313aa0100805254fcff9703000014`、`@0x1BCCC -> 00008052c0035fd6`）：保留 ABL 初始化的 UFS 控制器状态并跳过二次 IOMMU / UFS 初始化。
 - `PmicDxe.efi`（`@0x15DB8 -> 00008052c0035fd6`、`@0x1F9A4 -> 00008052c0035fd6`、`@0x1735C` 176 字节 AArch64 跳板）：跳过二次 PMIC 初始化并对 SPMI 长写包装函数实施写保护；跳板将 `pm_chg_get_vbatt` 重定向到只读 `EXFG` 协议的 `EFI_GetOneVbat`，绑定 `gBS`（`0x3CCA8`）、`gEfiExFgProtocolGuid`（`0x35268`）与 `.data` 缓存槽位（`0x40FE8`）。
 - `QcomChargerDxeLA.efi`（`@0x0E218 -> e0031faa`、`@0x0E220 -> 22038052`）：跳过 `BATT_THERM` ADC 查询并固定返回 `25` °C。
-`warsaw` 的原厂 `uefi.elf` 无 `FontDxe`，按指南复用纯 HII `FontDxe`；原厂 `dtbo` 的 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，但 `xiaomi,panel-id='P12X B'`、原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml` 与触摸坐标 `1280x2772` 均指向 P12X，当前按 P12X 适配并作为实机待确认项。
+`warsaw` 的原厂 `uefi.elf` 无 `FontDxe`，按指南复用纯 HII `FontDxe`；原厂 `dtbo` 的 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，但 `xiaomi,panel-id='P12X B'`、原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml` 与触摸坐标 `1280x2772` 均指向 P12X，当前按 P12X 适配并作为实机待确认项。完整的来源镜像版本、提取文件与复用边界见 [warsaw 固件提取清单](xiaomi-warsaw-extracted.txt)。
 
 > [!CAUTION]
 > **未经对目标版本原厂固件逆向验证前，严禁跨版本或跨机型直接套用 `SPMIDxe`、`PmicDxe`、`EXFG` 或 `QcomChargerDxeLA` 二进制补丁偏移；错误的 PMIC / SPMI 寄存器或 I2C 电荷泵写操作可能导致供电异常甚至永久损坏设备硬件。**

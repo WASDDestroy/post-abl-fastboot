@@ -395,15 +395,24 @@ static void *client_thread(void *arg)
     } else if (strcmp(cmd, "BOOT_COMPLETED") == 0) {
         const char *msg = "OK\n";
         (void)write(cfd, msg, strlen(msg));
-        if (__atomic_exchange_n(&g_boot_completed_fired, 1, __ATOMIC_ACQ_REL) == 0) {
-            if (pabld_detect_runtime_gpt_layout() == PABL_GPT_LAYOUT_LEGACY_HOLE) {
-                char nerr[128] = {0};
-                (void)pabl_send_shell_notification(
+        if (__atomic_exchange_n(&g_boot_completed_fired, 1, __ATOMIC_ACQ_REL) == 0 && g_running) {
+            pabl_gpt_layout_t layout = pabld_detect_runtime_gpt_layout();
+            const char *mig_notice = PABL_WORK_DIR "/gpt_migrated.notice";
+            if (layout == PABL_GPT_LAYOUT_LEGACY_HOLE) {
+                (void)pabl_send_shell_notification_async(
                     "PABL-FB GPT Migration Required",
                     "Legacy hole GPT detected. Run `pabld migrate-gpt --apply` (or `fastboot oem migrate-gpt`) and reboot to switch to renamed partitions (xbmeta_a/qvmfw).",
                     "pabl_gpt_migrate",
-                    PABL_NOTIFY_DEFAULT_UID, 1, NULL, nerr, sizeof(nerr));
-                pabld_log_msg("WARN", "Sent boot notification: legacy hole GPT requires migration & reboot");
+                    PABL_NOTIFY_DEFAULT_UID, 0, NULL);
+                pabld_log_msg("WARN", "Queued boot notification: legacy hole GPT requires migration & reboot");
+            } else if (layout == PABL_GPT_LAYOUT_RENAMED && access(mig_notice, F_OK) == 0) {
+                unlink(mig_notice);
+                (void)pabl_send_shell_notification_async(
+                    "PABL-FB GPT Migrated",
+                    "LUN4 GPT migrated to zero-hole renamed layout (xbmeta_a/qvmfw). Legacy backup saved under /data/adb/pabl_ota/backups.",
+                    "pabl_gpt_migrate",
+                    PABL_NOTIFY_DEFAULT_UID, 0, NULL);
+                pabld_log_msg("INFO", "Queued boot notification: LUN4 GPT migration completed");
             }
             int active_slot = pabld_ota_get_active_slot();
             const pabl_plugin_paths_t *pp = pabld_plugin_paths();

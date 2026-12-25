@@ -55,6 +55,7 @@ MIG_RC=$?
 if [ "$MIG_RC" -eq 0 ]; then
     if printf '%s\n' "$MIG_OUT" | grep -q 'SUCCESS on '; then
         GPT_MIGRATED=1
+        printf 'migrated\n' > /data/adb/pabl_ota/work/gpt_migrated.notice 2>/dev/null || true
         ui_print "- Auto-migrated legacy hole LUN4 GPT -> renamed layout (xbmeta_a / qvmfw):"
         printf '%s\n' "$MIG_OUT" | while IFS= read -r _ml; do ui_print "  $_ml"; done
         ui_print "- Backup saved under /data/adb/pabl_ota/backups. Reboot required to activate."

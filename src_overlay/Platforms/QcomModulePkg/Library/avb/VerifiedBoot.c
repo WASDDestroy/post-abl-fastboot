@@ -2366,6 +2366,8 @@ ComputeStandardAvb2VbhForNoAvb (
   BOOLEAN                           HaveValidMiscSlot = FALSE;
   UINT8                             *TopBuf = NULL;
   UINT8                             *SliceBuf = NULL;
+  UINT8                             *ChainSlices[PABL_NO_AVB_VBH_MAX_SLICES];
+  UINT32                            ChainSliceLens[PABL_NO_AVB_VBH_MAX_SLICES];
   NO_AVB_AVB0_SLICE_HDR             TopHdr;
   BOOLEAN                           HaveTopVbmeta = FALSE;
   BOOLEAN                           TopFromRenamed = FALSE;
@@ -2388,6 +2390,8 @@ ComputeStandardAvb2VbhForNoAvb (
   }
   ZeroMem (OutRes, sizeof (*OutRes));
   ZeroMem (&TopHdr, sizeof (TopHdr));
+  ZeroMem (ChainSlices, sizeof (ChainSlices));
+  ZeroMem (ChainSliceLens, sizeof (ChainSliceLens));
   ZeroMem (LiveVbhSha256, sizeof (LiveVbhSha256));
   ZeroMem (LiveCmdlineDigest, sizeof (LiveCmdlineDigest));
 
@@ -2432,13 +2436,11 @@ ComputeStandardAvb2VbhForNoAvb (
 
     ExtractAvbPropsOsVerAndSpl (TopBuf, TopHdr.TotalSize, &TopOsVer, &TopSpl);
 
-    avb_sha256_init (&Vbh256Ctx);
-    avb_sha256_update (&Vbh256Ctx, (CONST uint8_t *)TopBuf, (uint32_t)TopHdr.TotalSize);
-    if (IsSha512) {
-      avb_sha512_init (&Vbh512Ctx);
-      avb_sha512_update (&Vbh512Ctx, (CONST uint8_t *)TopBuf, (uint32_t)TopHdr.TotalSize);
-    }
-
+    /* Qcom Hash2Client.c shares a single EFI_HASH2_PROTOCOL instance across all
+     * avb_sha256_* calls. Buffer each verified slice first and hash the entire
+     * chain strictly sequentially after all ParseAndVerifyAvb0Slice() calls end. */
+    ChainSlices[0] = TopBuf;
+    ChainSliceLens[0] = TopHdr.TotalSize;
     LiveTotalSize = TopHdr.TotalSize;
     LiveSliceCount = 1U;
     LiveChainComplete = TRUE;
@@ -2545,12 +2547,14 @@ ComputeStandardAvb2VbhForNoAvb (
             break;
           }
 
-          avb_sha256_update (&Vbh256Ctx, (CONST uint8_t *)SliceBuf,
-                             (uint32_t)SliceHdr.TotalSize);
-          if (IsSha512) {
-            avb_sha512_update (&Vbh512Ctx, (CONST uint8_t *)SliceBuf,
-                               (uint32_t)SliceHdr.TotalSize);
+          ChainSlices[LiveSliceCount] = AllocatePool (SliceHdr.TotalSize);
+          if (ChainSlices[LiveSliceCount] == NULL) {
+            LiveChainComplete = FALSE;
+            LiveChainKeysMatch = FALSE;
+            break;
           }
+          CopyMem (ChainSlices[LiveSliceCount], SliceBuf, SliceHdr.TotalSize);
+          ChainSliceLens[LiveSliceCount] = SliceHdr.TotalSize;
           LiveTotalSize += SliceHdr.TotalSize;
           LiveSliceCount++;
         }
@@ -2559,9 +2563,21 @@ ComputeStandardAvb2VbhForNoAvb (
       }
     }
 
-    if (LiveChainComplete) {
+    if (LiveChainComplete && (LiveSliceCount > 0U)) {
+      UINT32 SliceIdx;
+
+      avb_sha256_init (&Vbh256Ctx);
+      for (SliceIdx = 0U; SliceIdx < LiveSliceCount; SliceIdx++) {
+        avb_sha256_update (&Vbh256Ctx, (CONST uint8_t *)ChainSlices[SliceIdx],
+                           (uint32_t)ChainSliceLens[SliceIdx]);
+      }
       CopyMem (LiveVbhSha256, avb_sha256_final (&Vbh256Ctx), AVB_SHA256_DIGEST_SIZE);
       if (IsSha512) {
+        avb_sha512_init (&Vbh512Ctx);
+        for (SliceIdx = 0U; SliceIdx < LiveSliceCount; SliceIdx++) {
+          avb_sha512_update (&Vbh512Ctx, (CONST uint8_t *)ChainSlices[SliceIdx],
+                             (uint32_t)ChainSliceLens[SliceIdx]);
+        }
         CopyMem (LiveCmdlineDigest, avb_sha512_final (&Vbh512Ctx), AVB_SHA512_DIGEST_SIZE);
         LiveCmdlineDigestLen = AVB_SHA512_DIGEST_SIZE;
       } else {
@@ -2713,6 +2729,14 @@ Fallback:
   }
 
 Done:
+  {
+    UINT32 SliceIdx;
+    for (SliceIdx = 1U; SliceIdx < PABL_NO_AVB_VBH_MAX_SLICES; SliceIdx++) {
+      if (ChainSlices[SliceIdx] != NULL) {
+        FreePool (ChainSlices[SliceIdx]);
+      }
+    }
+  }
   if (SliceBuf != NULL) {
     FreePool (SliceBuf);
   }

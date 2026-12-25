@@ -29,8 +29,8 @@
 ## 主要功能
 
 - 三引导目标，可在 PABL-FB, UEFI ESP, Android 三个引导目标之间切换
-  > [!tip]
-  > 还支持按住音量减（小米机型为同时按住音量加和音量减）强制进入 PABL-FB，或通过菜单项、命令行进入指定目标，参阅 [重启矩阵](docs/reboot-matrix.md) 了解完整信息。
+> [!TIP]
+> 还支持按住音量减（小米机型为同时按住音量加和音量减）强制进入 PABL-FB，或通过菜单项、命令行进入指定目标，参阅 [重启矩阵](docs/reboot-matrix.md) 了解完整信息。
 - 直观菜单状态展示：设备信息、引导状态、厂商扩展功能，例如板号和系统版本、电池电压，还支持中/英双语界面
   ![中文模式的 PABL-FB](docs/assets/pabl_menu_zh_cn.png)
 - 增强体验的 USB Fastboot：
@@ -65,7 +65,7 @@
 
 本节指导你从零安装 PABL-FB。
 
-> [!DANGER]
+> [!CAUTION]
 > 在同系统版本与安全补丁级别下，从原厂 Android 刷入本固件以及后续恢复完整原厂引导与分区表均已实机验证支持双向保留用户数据，即使系统更新覆盖了 PABL-FB 也不会导致数据丢失；操作前仍建议自行备份重要个人数据。
 >
 > 操作前必须先备份原厂 `boot` 分区，并尽可能完成关键分区全量备份。
@@ -107,7 +107,9 @@
 
 为了启动到 Android，必须提供一个可用的 ACK 作为尾随内核，建议直接使用刚才备份的内核。
 
-> [!tip] 尾随内核（Trailing Kernel）
+> [!TIP]
+> 尾随内核（Trailing Kernel）
+> 
 > PABL-FB 使用设备的 `boot` 分区存放它本身，对于一个 96 MiB 大小的 `boot` 分区，在刷入 PABL-FB 后，其内部的结构是这样的：
 >
 > ![刷入 PABL-FB 后的 boot 分区结构示意图](docs/assets/boot_partition_layout_zh_cn.png)

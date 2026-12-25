@@ -5,4 +5,4 @@ versionCode=128
 author=WASDDestroy
 description=Allows incremental/full OTA when NO_AVB PABL-FB is present. [Status: Baseline ❌ | Pinned ❌ | VBHash ⚠️, initializing...]
 updateJson=https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json
-archVer=2
+archVer=3

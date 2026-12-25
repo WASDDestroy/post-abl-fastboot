@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Parse, verify, diff, repair, and patch Qualcomm UFS/eMMC GPT images (GPT4).
 
-Designed primarily for Lenovo Legion Tab Y900 (TB522FU / SM8750) LUN4 GPT
-inspection, CRC32 repair, and unified 3-hole NO_AVB patching (removing
-vbmeta_a, pvmfw_a, and pvmfw_b while preserving vbmeta_b and A/B slot
-consistency).
+Designed for Qualcomm SM8750 / SM8475 LUN4 GPT inspection, CRC32 repair,
+zero-hole NO_AVB partition renaming (renaming vbmeta_a -> xbmeta_a and, when
+present, pvmfw_a/b -> qvmfw_a/b while keeping all GPT entries contiguous and
+eliminating dangerous mid-array zero holes), and lossless restoration back to
+stock partition names.
 """
 
 from __future__ import annotations
@@ -47,7 +48,23 @@ PART_ATT_AB_ALL_MASK = 0xFF << PART_ATT_PRIORITY_BIT
 INACTIVE_TYPE_GUID = bytes.fromhex("d46c0377d503bb428ed137e5a88baa34")
 VBMETA_ACTIVE_TYPE_GUID = bytes.fromhex("d6157a4b2c32ac42811088b7da0c5d77")
 
-UNIFIED_3HOLE_REMOVE = ("vbmeta_a", "pvmfw_a", "pvmfw_b")
+NOAVB_RENAME_PAIRS: tuple[tuple[str, str], ...] = (
+    ("vbmeta_a", "xbmeta_a"),
+    ("pvmfw_a", "qvmfw_a"),
+    ("pvmfw_b", "qvmfw_b"),
+)
+NOAVB_RESTORE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("xbmeta_a", "vbmeta_a"),
+    ("qvmfw_a", "pvmfw_a"),
+    ("qvmfw_b", "pvmfw_b"),
+)
+
+
+def encode_gpt_name(name: str) -> bytes:
+    raw = name.encode("utf-16le")
+    if len(raw) > 72:
+        raise ValueError(f"GPT partition name too long (>36 UTF-16 chars): {name!r}")
+    return raw + b"\x00" * (72 - len(raw))
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -113,14 +130,8 @@ class GptEntry:
             return base + pad
         return base[:entry_size]
 
-    def clear(self) -> None:
-        self.type_guid = b"\x00" * 16
-        self.unique_guid = b"\x00" * 16
-        self.first_lba = 0
-        self.last_lba = 0
-        self.attrs = 0
-        self.name_raw = b"\x00" * 72
-        self.extra = b"\x00" * len(self.extra)
+    def rename(self, new_name: str) -> None:
+        self.name_raw = encode_gpt_name(new_name)
 
     def copy(self) -> "GptEntry":
         return GptEntry(
@@ -397,14 +408,24 @@ def classify_layout(gpt: GptImage) -> str:
     present = {e.name for e in gpt.entries if not e.is_empty}
     has_vb_a = "vbmeta_a" in present
     has_vb_b = "vbmeta_b" in present
+    has_xb_a = "xbmeta_a" in present
     has_pv_a = "pvmfw_a" in present
     has_pv_b = "pvmfw_b" in present
-    if has_vb_a and has_vb_b and has_pv_a and has_pv_b:
+    has_qv_a = "qvmfw_a" in present
+    has_qv_b = "qvmfw_b" in present
+    if has_vb_a and not has_xb_a and not has_qv_a and not has_qv_b:
         return "stock"
-    if not has_vb_a and has_vb_b and not has_pv_a and not has_pv_b:
-        return "unified-3hole"
-    if not has_vb_a or not has_pv_a or not has_pv_b:
-        return "partial-no-avb"
+    if (
+        not has_vb_a
+        and has_xb_a
+        and has_vb_b
+        and not has_pv_a
+        and not has_pv_b
+        and (has_qv_a == has_qv_b)
+    ):
+        return "noavb-rename"
+    if not has_vb_a and not has_xb_a and has_vb_b:
+        return "legacy-hole"
     return "other"
 
 
@@ -782,11 +803,35 @@ def verify_gpt(
 
     layout = classify_layout(gpt)
     vb_b = gpt.find_entry("vbmeta_b")
-    if layout == "unified-3hole" and vb_b is not None:
-        if active_slot == "a" and vb_b.type_guid != INACTIVE_TYPE_GUID:
-            errors.append("Unified-3hole layout with active slot 'a', but vbmeta_b does not have INACTIVE TypeGUID.")
-        elif active_slot == "b" and vb_b.type_guid == INACTIVE_TYPE_GUID:
-            errors.append("Unified-3hole layout with active slot 'b', but vbmeta_b has INACTIVE TypeGUID.")
+    xb_a = gpt.find_entry("xbmeta_a")
+    hole_idx = has_mid_array_zero_hole(gpt)
+    if hole_idx is not None:
+        if layout == "noavb-rename":
+            errors.append(
+                f"Mid-array zero hole at entry {hole_idx} in noavb-rename GPT; "
+                "renamed GPT must remain contiguous with zero mid-array holes."
+            )
+        else:
+            warnings.append(
+                f"Mid-array zero hole detected at entry {hole_idx}; "
+                "stock Qualcomm ABL PatchGpt/UpdatePartitionAttributes can corrupt GPTs with mid-array holes."
+            )
+    if layout == "noavb-rename":
+        if xb_a is not None and xb_a.type_guid == VBMETA_ACTIVE_TYPE_GUID:
+            errors.append(
+                "noavb-rename layout has xbmeta_a with VBMETA_ACTIVE_TYPE_GUID; "
+                "xbmeta_a must use INACTIVE_TYPE_GUID to avoid conflicting with vbmeta_b."
+            )
+        if vb_b is not None:
+            if active_slot == "a" and vb_b.type_guid != INACTIVE_TYPE_GUID:
+                errors.append("noavb-rename layout with active slot 'a', but vbmeta_b does not have INACTIVE TypeGUID.")
+            elif active_slot == "b" and vb_b.type_guid == INACTIVE_TYPE_GUID:
+                errors.append("noavb-rename layout with active slot 'b', but vbmeta_b has INACTIVE TypeGUID.")
+    elif layout == "legacy-hole":
+        warnings.append(
+            "Deprecated legacy-hole layout detected (vbmeta_a deleted). "
+            "Migrate to noavb-rename (xbmeta_a / qvmfw_a / qvmfw_b) via `pabld migrate-gpt` or `fastboot oem migrate-gpt`."
+        )
 
     if expect_layout != "any" and layout != expect_layout:
         errors.append(f"Layout mismatch: got '{layout}', expected '{expect_layout}'.")
@@ -961,14 +1006,17 @@ def switch_active_slot(
             if ea is not None and eb is not None:
                 ea.type_guid, eb.type_guid = eb.type_guid, ea.type_guid
 
-    # Special case: unified-3hole GPT has vbmeta_b without vbmeta_a.
+    # Special case: noavb-rename GPT has xbmeta_a + vbmeta_b without vbmeta_a.
     vb_a = gpt.find_entry("vbmeta_a")
+    xb_a = gpt.find_entry("xbmeta_a")
     vb_b = gpt.find_entry("vbmeta_b")
     if vb_a is None and vb_b is not None:
         if target_slot == "b":
             vb_b.type_guid = VBMETA_ACTIVE_TYPE_GUID
         else:
             vb_b.type_guid = INACTIVE_TYPE_GUID
+    if xb_a is not None:
+        xb_a.type_guid = INACTIVE_TYPE_GUID
 
     if target_slot == current_slot and current_src == "attributes" and not mark_inactive_unbootable:
         return
@@ -1028,15 +1076,67 @@ def switch_active_slot(
             e.attrs = (e.attrs & ~PART_ATT_AB_ALL_MASK) | inactive_other_bits
 
 
-def remove_partitions(gpt: GptImage, names: list[str]) -> tuple[list[str], list[str]]:
-    targets = set(names)
-    removed: list[str] = []
-    for e in gpt.entries:
-        if not e.is_empty and e.name in targets:
-            removed.append(e.name)
-            e.clear()
-    missing = [n for n in names if n not in removed]
-    return removed, missing
+def apply_noavb_rename(gpt: GptImage) -> list[str]:
+    if gpt.find_entry("vbmeta_b") is None:
+        raise SystemExit("ERROR: vbmeta_b is missing; cannot produce a valid noavb-rename LUN4 GPT.")
+    vb_a = gpt.find_entry("vbmeta_a")
+    xb_a = gpt.find_entry("xbmeta_a")
+    if vb_a is None and xb_a is None:
+        raise SystemExit(
+            "ERROR: Neither vbmeta_a nor xbmeta_a exists in input GPT (looks like a legacy hole GPT). "
+            "Use stock gpt_main4.bin as input, or migrate on-device with `pabld migrate-gpt` / `fastboot oem migrate-gpt`."
+        )
+
+    renamed: list[str] = []
+    for src, dst in NOAVB_RENAME_PAIRS:
+        src_ent = gpt.find_entry(src)
+        dst_ent = gpt.find_entry(dst)
+        if src_ent is not None:
+            if dst_ent is not None:
+                raise SystemExit(f"ERROR: Both '{src}' and '{dst}' already exist in GPT; aborting.")
+            src_ent.rename(dst)
+            if dst == "xbmeta_a":
+                src_ent.type_guid = INACTIVE_TYPE_GUID
+            renamed.append(f"{src}->{dst}")
+        elif dst == "xbmeta_a" and dst_ent is not None:
+            dst_ent.type_guid = INACTIVE_TYPE_GUID
+
+    # Ensure vbmeta_b matches current active slot after renaming vbmeta_a -> xbmeta_a
+    active_slot, _ = detect_active_slot(gpt)
+    vb_b = gpt.find_entry("vbmeta_b")
+    if vb_b is not None:
+        if active_slot == "b":
+            vb_b.type_guid = VBMETA_ACTIVE_TYPE_GUID
+        elif active_slot == "a":
+            vb_b.type_guid = INACTIVE_TYPE_GUID
+
+    if has_mid_array_zero_hole(gpt) is not None:
+        compact_entries(gpt)
+    return renamed
+
+
+def apply_noavb_restore(gpt: GptImage) -> list[str]:
+    restored: list[str] = []
+    for src, dst in NOAVB_RESTORE_PAIRS:
+        src_ent = gpt.find_entry(src)
+        dst_ent = gpt.find_entry(dst)
+        if src_ent is not None:
+            if dst_ent is not None:
+                raise SystemExit(f"ERROR: Both '{src}' and '{dst}' exist in GPT; aborting restore.")
+            src_ent.rename(dst)
+            restored.append(f"{src}->{dst}")
+
+    active_slot, _ = detect_active_slot(gpt)
+    vb_a = gpt.find_entry("vbmeta_a")
+    vb_b = gpt.find_entry("vbmeta_b")
+    if vb_a is not None and vb_b is not None:
+        if active_slot == "a":
+            vb_a.type_guid = VBMETA_ACTIVE_TYPE_GUID
+            vb_b.type_guid = INACTIVE_TYPE_GUID
+        elif active_slot == "b":
+            vb_a.type_guid = INACTIVE_TYPE_GUID
+            vb_b.type_guid = VBMETA_ACTIVE_TYPE_GUID
+    return restored
 
 
 def inspect_dict(gpt: GptImage, raw_bytes: bytes, show_all: bool = False) -> dict[str, Any]:
@@ -1044,7 +1144,8 @@ def inspect_dict(gpt: GptImage, raw_bytes: bytes, show_all: bool = False) -> dic
     key_names = {
         "uefi_a", "uefi_b", "abl_a", "abl_b", "boot_a", "boot_b",
         "init_boot_a", "init_boot_b", "vendor_boot_a", "vendor_boot_b",
-        "vbmeta_a", "vbmeta_b", "pvmfw_a", "pvmfw_b", "recovery_a", "recovery_b",
+        "vbmeta_a", "xbmeta_a", "vbmeta_b", "pvmfw_a", "pvmfw_b",
+        "qvmfw_a", "qvmfw_b", "recovery_a", "recovery_b",
     }
     entries_out = []
     for e in gpt.entries:
@@ -1305,8 +1406,8 @@ def cmd_patch(args: argparse.Namespace) -> int:
     raw = input_path.read_bytes()
     base_gpt = parse_gpt_bytes(raw)
 
-    if args.mode == "unified-3hole" and base_gpt.kind != "main":
-        raise SystemExit("ERROR: --mode unified-3hole requires a gpt_main image input (pass --with-backup to emit gpt_backup).")
+    if args.mode in ("noavb-rename", "restore") and base_gpt.kind != "main":
+        raise SystemExit(f"ERROR: --mode {args.mode} requires a gpt_main image input (pass --with-backup to emit gpt_backup).")
 
     arr_sectors = _compute_arr_sectors(base_gpt)
     patch_xml_info: PatchXmlInfo | None = None
@@ -1404,21 +1505,14 @@ def cmd_patch(args: argparse.Namespace) -> int:
                 mark_inactive_unbootable=args.mark_inactive_unbootable,
             )
 
-        if args.mode == "unified-3hole":
-            removed, _missing = remove_partitions(work, list(UNIFIED_3HOLE_REMOVE))
-            if "vbmeta_b" not in {e.name for e in work.entries if not e.is_empty}:
-                raise SystemExit("ERROR: vbmeta_b is missing after unified-3hole patch; aborting.")
-            expect_layout = "unified-3hole"
-        elif args.mode == "custom":
-            if not args.remove:
-                raise SystemExit("ERROR: --mode custom requires --remove <p1,p2,...>.")
-            targets = [x.strip() for x in args.remove.split(",") if x.strip()]
-            removed, missing = remove_partitions(work, targets)
-            if missing:
-                print(f"WARN: requested partitions not present: {', '.join(missing)}")
-            expect_layout = "any"
+        if args.mode == "noavb-rename":
+            changed = apply_noavb_rename(work)
+            expect_layout = "noavb-rename"
+        elif args.mode == "restore":
+            changed = apply_noavb_restore(work)
+            expect_layout = "stock"
         else:
-            removed = []
+            changed = []
             expect_layout = "any"
 
         work.recompute_crcs()
@@ -1432,12 +1526,19 @@ def cmd_patch(args: argparse.Namespace) -> int:
         if args.output:
             out_path = Path(args.output)
         elif slot_opt == "keep":
-            suffix = ".3hole.bin" if args.mode == "unified-3hole" else ".fixed.bin"
+            if args.mode == "noavb-rename":
+                suffix = ".noavb_rename.bin"
+            elif args.mode == "restore":
+                suffix = ".stock_restored.bin"
+            else:
+                suffix = ".fixed.bin"
             out_path = out_dir / f"{input_path.stem}{suffix}"
         else:
             tag = slot_opt.upper()
-            if args.mode == "unified-3hole":
-                out_path = out_dir / f"Both_GPT_main4_{tag}.bin"
+            if args.mode == "noavb-rename":
+                out_path = out_dir / f"NoAvb_GPT_main4_{tag}.bin"
+            elif args.mode == "restore":
+                out_path = out_dir / f"Stock_GPT_main4_{tag}.bin"
             else:
                 out_path = out_dir / f"{input_path.stem}_{tag}{input_path.suffix}"
 
@@ -1445,7 +1546,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
         generated.append(out_path)
         print(
             f"Wrote {out_path} (layout={ver['layout']}, active_slot={ver['active_slot']}, "
-            f"removed={removed or 'none'}, sha256={sha256_bytes(out_bytes)[:16]}...)"
+            f"renamed={changed or 'none'}, sha256={sha256_bytes(out_bytes)[:16]}...)"
         )
         for w in ver["warnings"]:
             print(f"  WARN: {w}")
@@ -1545,7 +1646,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("file", help="Path to gpt_main*.bin or gpt_backup*.bin")
     p_ver.add_argument(
         "--expect-layout",
-        choices=("any", "stock", "unified-3hole", "partial-no-avb", "other"),
+        choices=("any", "stock", "noavb-rename", "legacy-hole", "other"),
         default="any",
     )
     p_ver.add_argument("--expect-slot", choices=("any", "a", "b"), default="any")
@@ -1561,14 +1662,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pat.add_argument("input", help="Input stock or existing GPT image")
     p_pat.add_argument(
         "--mode",
-        choices=("unified-3hole", "fix-crc", "custom"),
-        default="unified-3hole",
-        help="Patch mode (default: unified-3hole)",
-    )
-    p_pat.add_argument(
-        "--remove",
-        default="",
-        help="Comma-separated partition names to remove in --mode custom",
+        choices=("noavb-rename", "restore", "fix-crc"),
+        default="noavb-rename",
+        help="Patch mode (default: noavb-rename: vbmeta_a->xbmeta_a, pvmfw_a/b->qvmfw_a/b)",
     )
     p_pat.add_argument(
         "--slot",

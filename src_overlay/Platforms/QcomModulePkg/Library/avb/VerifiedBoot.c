@@ -853,19 +853,6 @@ ReadBe64 (CONST UINT8 *Buf)
          ((UINT64)Buf[6] << 8)  | ((UINT64)Buf[7]);
 }
 
-STATIC UINT32
-ReadLe32 (CONST UINT8 *Buf)
-{
-  return ((UINT32)Buf[0])       | ((UINT32)Buf[1] << 8) |
-         ((UINT32)Buf[2] << 16) | ((UINT32)Buf[3] << 24);
-}
-
-STATIC UINT64
-ReadLe64 (CONST UINT8 *Buf)
-{
-  return (UINT64)ReadLe32 (Buf) | ((UINT64)ReadLe32 (Buf + 4U) << 32);
-}
-
 STATIC UINT8   mNoAvbVbhDigest[AVB_SHA256_DIGEST_SIZE];
 STATIC UINT8   mNoAvbCmdlineDigest[AVB_SHA512_DIGEST_SIZE];
 STATIC UINT32  mNoAvbCmdlineDigestLen = 0;
@@ -879,8 +866,6 @@ STATIC BOOLEAN mNoAvbVbhValid = FALSE;
 #define NO_AVB_OEM_DEFAULT_SPL      ((5U << 11) | ((2025U - 2000U) << 4) | 6U)
 #define NO_AVB_VBMETA_READ_SIZE     (128U * 1024U)
 #define NO_AVB_TAIL_READ_SIZE       (64U * 1024U)
-#define NO_AVB_MAX_GPT_INTERVALS    512U
-#define NO_AVB_MAX_LUN_GAP_BYTES    (2ULL * 1024ULL * 1024ULL)
 
 typedef struct {
   UINT32  TotalSize;
@@ -896,11 +881,6 @@ typedef struct {
   UINT64  DescriptorsSize;
   BOOLEAN HashOk;
 } NO_AVB_AVB0_SLICE_HDR;
-
-typedef struct {
-  UINT64 FirstLba;
-  UINT64 LastLba;
-} NO_AVB_LBA_INTERVAL;
 
 typedef struct {
   BOOLEAN Valid;
@@ -1309,328 +1289,13 @@ ReadBlockIoBytesUnaligned (
   return Status;
 }
 
-STATIC BOOLEAN
-GptEntryUtf16EqualsAscii (
-  IN CONST UINT8 *Utf16LeBytes,
-  IN UINTN       MaxChars,
-  IN CONST CHAR8 *AsciiTarget
-  )
-{
-  UINTN Idx;
-
-  for (Idx = 0; Idx < MaxChars; Idx++) {
-    UINT16 Ch = (UINT16)Utf16LeBytes[Idx * 2U] |
-                ((UINT16)Utf16LeBytes[Idx * 2U + 1U] << 8);
-    UINT8  Tc = (UINT8)AsciiTarget[Idx];
-    if (Tc == 0U) {
-      return (Ch == 0U);
-    }
-    if (Ch != (UINT16)Tc) {
-      return FALSE;
-    }
-  }
-  return (AsciiTarget[MaxChars] == '\0');
-}
-
-STATIC BOOLEAN
-LbaRangeOverlapsAny (
-  IN CONST NO_AVB_LBA_INTERVAL *Intervals,
-  IN UINTN                     Count,
-  IN UINT64                    FirstLba,
-  IN UINT64                    LastLba
-  )
-{
-  UINTN Idx;
-
-  for (Idx = 0; Idx < Count; Idx++) {
-    if ((FirstLba <= Intervals[Idx].LastLba) &&
-        (LastLba >= Intervals[Idx].FirstLba)) {
-      return TRUE;
-    }
-  }
-  return FALSE;
-}
-
-/*
- * Dynamically locate a hidden top-level vbmeta image (such as vbmeta_a removed
- * from LUN4's GPT entry table to enter StockABL NO_AVB mode) by scanning
- * unallocated GPT LBA gaps on the whole-disk LUN containing boot_a/boot_b.
- */
-STATIC EFI_STATUS
-ReadTopLevelVbmetaFromLunGap (
-  IN  UINT64                HintFirstLba,
-  IN  CONST UINT8           *RefPk OPTIONAL,
-  IN  UINT32                RefPkLen,
-  OUT UINT8                 *OutBuf,
-  IN  UINTN                 OutBufMax,
-  OUT NO_AVB_AVB0_SLICE_HDR *OutHdr
-  )
-{
-  EFI_HANDLE            *Handles = NULL;
-  UINTN                 HandleCount = 0;
-  UINTN                 HIdx;
-  EFI_STATUS            Status;
-  NO_AVB_LBA_INTERVAL   *Intervals = NULL;
-  UINT8                 *FallbackBuf = NULL;
-  NO_AVB_AVB0_SLICE_HDR FallbackHdr;
-  BOOLEAN               HaveFallback = FALSE;
-  BOOLEAN               FoundExact = FALSE;
-
-  if ((OutBuf == NULL) || (OutHdr == NULL) || (OutBufMax < 4096U) ||
-      (gBS == NULL) || (gBS->LocateHandleBuffer == NULL) ||
-      (gBS->HandleProtocol == NULL)) {
-    return EFI_INVALID_PARAMETER;
-  }
-  ZeroMem (OutHdr, sizeof (*OutHdr));
-  ZeroMem (&FallbackHdr, sizeof (FallbackHdr));
-
-  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid,
-                                    NULL, &HandleCount, &Handles);
-  if (EFI_ERROR (Status) || (Handles == NULL) || (HandleCount == 0)) {
-    return EFI_NOT_FOUND;
-  }
-
-  Intervals = AllocateZeroPool (sizeof (NO_AVB_LBA_INTERVAL) * NO_AVB_MAX_GPT_INTERVALS);
-  FallbackBuf = AllocateZeroPool (OutBufMax);
-  if ((Intervals == NULL) || (FallbackBuf == NULL)) {
-    if (Intervals != NULL) {
-      FreePool (Intervals);
-    }
-    if (FallbackBuf != NULL) {
-      FreePool (FallbackBuf);
-    }
-    FreePool (Handles);
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  for (HIdx = 0; HIdx < HandleCount && !FoundExact; HIdx++) {
-    EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
-    UINT32                BlockSize;
-    UINT8                 GptHdr[96];
-    UINT64                FirstUsableLba;
-    UINT64                LastUsableLba;
-    UINT64                EntryLba;
-    UINT32                NumEntries;
-    UINT32                EntrySize;
-    UINT64                EntriesBytes64;
-    UINT8                 *EntriesBuf;
-    UINTN                 UsedCount = 0;
-    BOOLEAN               HasBootLunMarker = FALSE;
-    UINT32                EIdx;
-
-    if (EFI_ERROR (gBS->HandleProtocol (Handles[HIdx], &gEfiBlockIoProtocolGuid,
-                                        (VOID **)&BlkIo)) ||
-        (BlkIo == NULL) || (BlkIo->Media == NULL) ||
-        (BlkIo->ReadBlocks == NULL) || BlkIo->Media->LogicalPartition) {
-      continue;
-    }
-
-    BlockSize = BlkIo->Media->BlockSize;
-    if ((BlockSize < 512U) || (BlockSize > 65536U) ||
-        ((BlockSize & (BlockSize - 1U)) != 0U) ||
-        (BlkIo->Media->LastBlock < 64ULL)) {
-      continue;
-    }
-
-    if (EFI_ERROR (ReadBlockIoBytesUnaligned (BlkIo, (UINT64)BlockSize,
-                                              sizeof (GptHdr), GptHdr)) ||
-        (CompareMem (GptHdr, "EFI PART", 8) != 0)) {
-      continue;
-    }
-
-    FirstUsableLba = ReadLe64 (GptHdr + 40U);
-    LastUsableLba  = ReadLe64 (GptHdr + 48U);
-    EntryLba       = ReadLe64 (GptHdr + 72U);
-    NumEntries     = ReadLe32 (GptHdr + 80U);
-    EntrySize      = ReadLe32 (GptHdr + 84U);
-
-    if ((FirstUsableLba <= 1ULL) || (LastUsableLba < FirstUsableLba) ||
-        (LastUsableLba > (UINT64)BlkIo->Media->LastBlock) ||
-        (NumEntries == 0U) || (NumEntries > NO_AVB_MAX_GPT_INTERVALS) ||
-        (EntrySize < 128U) || (EntrySize > 1024U) || ((EntrySize & 7U) != 0U)) {
-      continue;
-    }
-
-    EntriesBytes64 = (UINT64)NumEntries * (UINT64)EntrySize;
-    if (EntriesBytes64 > (512ULL * 1024ULL)) {
-      continue;
-    }
-
-    EntriesBuf = AllocatePool ((UINTN)EntriesBytes64);
-    if (EntriesBuf == NULL) {
-      continue;
-    }
-    if (EFI_ERROR (ReadBlockIoBytesUnaligned (BlkIo,
-                                              EntryLba * (UINT64)BlockSize,
-                                              (UINT32)EntriesBytes64,
-                                              EntriesBuf))) {
-      FreePool (EntriesBuf);
-      continue;
-    }
-
-    for (EIdx = 0; EIdx < NumEntries; EIdx++) {
-      CONST UINT8 *Ent = EntriesBuf + ((UINTN)EIdx * (UINTN)EntrySize);
-      BOOLEAN     TypeNonZero = FALSE;
-      UINTN       BIdx;
-      UINT64      PartFirst;
-      UINT64      PartLast;
-
-      for (BIdx = 0; BIdx < 16U; BIdx++) {
-        if (Ent[BIdx] != 0U) {
-          TypeNonZero = TRUE;
-          break;
-        }
-      }
-      if (!TypeNonZero) {
-        continue;
-      }
-
-      PartFirst = ReadLe64 (Ent + 32U);
-      PartLast  = ReadLe64 (Ent + 40U);
-      if ((PartFirst == 0ULL) || (PartLast < PartFirst)) {
-        continue;
-      }
-
-      if (GptEntryUtf16EqualsAscii (Ent + 56U, 36U, "boot_a") ||
-          GptEntryUtf16EqualsAscii (Ent + 56U, 36U, "boot_b") ||
-          GptEntryUtf16EqualsAscii (Ent + 56U, 36U, "vbmeta_b")) {
-        HasBootLunMarker = TRUE;
-      }
-
-      if (UsedCount < NO_AVB_MAX_GPT_INTERVALS) {
-        Intervals[UsedCount].FirstLba = PartFirst;
-        Intervals[UsedCount].LastLba  = PartLast;
-        UsedCount++;
-      }
-    }
-    FreePool (EntriesBuf);
-
-    if (!HasBootLunMarker || (UsedCount == 0U)) {
-      continue;
-    }
-
-    /* Insertion-sort active GPT intervals by FirstLba ascending and merge. */
-    {
-      UINTN I, J, Merged = 0;
-      for (I = 1; I < UsedCount; I++) {
-        NO_AVB_LBA_INTERVAL Key = Intervals[I];
-        J = I;
-        while ((J > 0) && (Intervals[J - 1U].FirstLba > Key.FirstLba)) {
-          Intervals[J] = Intervals[J - 1U];
-          J--;
-        }
-        Intervals[J] = Key;
-      }
-      for (I = 0; I < UsedCount; I++) {
-        if ((Merged == 0U) || (Intervals[I].FirstLba > (Intervals[Merged - 1U].LastLba + 1ULL))) {
-          Intervals[Merged++] = Intervals[I];
-        } else if (Intervals[I].LastLba > Intervals[Merged - 1U].LastLba) {
-          Intervals[Merged - 1U].LastLba = Intervals[I].LastLba;
-        }
-      }
-      UsedCount = Merged;
-    }
-
-    /* Check optional hint LBA from misc+0x3000 first if unallocated. */
-    if ((HintFirstLba >= FirstUsableLba) && (HintFirstLba <= LastUsableLba)) {
-      UINT64 HintBlocks = (4096U + BlockSize - 1U) / BlockSize;
-      if (((HintFirstLba + HintBlocks - 1ULL) <= LastUsableLba) &&
-          !LbaRangeOverlapsAny (Intervals, UsedCount, HintFirstLba,
-                                HintFirstLba + HintBlocks - 1ULL)) {
-        UINT64 AvailBytes = (LastUsableLba - HintFirstLba + 1ULL) * (UINT64)BlockSize;
-        UINT32 ProbeBytes = (AvailBytes < (UINT64)OutBufMax) ? (UINT32)AvailBytes : (UINT32)OutBufMax;
-        NO_AVB_AVB0_SLICE_HDR CandHdr;
-        if (!EFI_ERROR (ReadBlockIoBytesUnaligned (BlkIo,
-                                                   HintFirstLba * (UINT64)BlockSize,
-                                                   ProbeBytes, OutBuf)) &&
-            !EFI_ERROR (ParseAndVerifyAvb0Slice (OutBuf, ProbeBytes, &CandHdr)) &&
-            CandHdr.HashOk && (CandHdr.PkSize > 0U) &&
-            !LbaRangeOverlapsAny (Intervals, UsedCount, HintFirstLba,
-                                  HintFirstLba + (((UINT64)CandHdr.TotalSize + BlockSize - 1ULL) / BlockSize) - 1ULL)) {
-          if ((RefPk == NULL) || (RefPkLen == 0U) ||
-              ((CandHdr.PkSize == RefPkLen) &&
-               (CompareMem (OutBuf + CandHdr.PkAbsOff, RefPk, RefPkLen) == 0))) {
-            *OutHdr = CandHdr;
-            FoundExact = TRUE;
-            break;
-          }
-          if (!HaveFallback) {
-            CopyMem (FallbackBuf, OutBuf, CandHdr.TotalSize);
-            FallbackHdr = CandHdr;
-            HaveFallback = TRUE;
-          }
-        }
-      }
-    }
-
-    /* Scan unallocated GPT gaps (4 KiB .. 2 MiB) on LUN4 for top-level AVB0. */
-    {
-      UINT64 Cursor = FirstUsableLba;
-      UINTN  GIdx;
-      for (GIdx = 0; GIdx <= UsedCount; GIdx++) {
-        UINT64 GapStart = Cursor;
-        UINT64 GapEnd = (GIdx < UsedCount)
-                          ? ((Intervals[GIdx].FirstLba > 0ULL) ? (Intervals[GIdx].FirstLba - 1ULL) : 0ULL)
-                          : LastUsableLba;
-        if ((GIdx < UsedCount) && (Intervals[GIdx].FirstLba <= Cursor)) {
-          if (Intervals[GIdx].LastLba >= Cursor) {
-            Cursor = Intervals[GIdx].LastLba + 1ULL;
-          }
-          continue;
-        }
-        if ((GapEnd >= GapStart) && (GapStart >= FirstUsableLba) && (GapEnd <= LastUsableLba)) {
-          UINT64 GapBytes = (GapEnd - GapStart + 1ULL) * (UINT64)BlockSize;
-          if ((GapBytes >= 4096ULL) && (GapBytes <= NO_AVB_MAX_LUN_GAP_BYTES)) {
-            UINT32 ProbeBytes = (GapBytes < (UINT64)OutBufMax) ? (UINT32)GapBytes : (UINT32)OutBufMax;
-            NO_AVB_AVB0_SLICE_HDR CandHdr;
-            if (!EFI_ERROR (ReadBlockIoBytesUnaligned (BlkIo,
-                                                       GapStart * (UINT64)BlockSize,
-                                                       ProbeBytes, OutBuf)) &&
-                (CompareMem (OutBuf, "AVB0", 4) == 0) &&
-                !EFI_ERROR (ParseAndVerifyAvb0Slice (OutBuf, ProbeBytes, &CandHdr)) &&
-                CandHdr.HashOk && (CandHdr.PkSize > 0U)) {
-              if ((RefPk != NULL) && (RefPkLen > 0U) &&
-                  (CandHdr.PkSize == RefPkLen) &&
-                  (CompareMem (OutBuf + CandHdr.PkAbsOff, RefPk, RefPkLen) == 0)) {
-                *OutHdr = CandHdr;
-                FoundExact = TRUE;
-                break;
-              }
-              if (!HaveFallback) {
-                CopyMem (FallbackBuf, OutBuf, CandHdr.TotalSize);
-                FallbackHdr = CandHdr;
-                HaveFallback = TRUE;
-              }
-            }
-          }
-        }
-        if (GIdx < UsedCount) {
-          Cursor = Intervals[GIdx].LastLba + 1ULL;
-        }
-      }
-    }
-  }
-
-  if (!FoundExact && HaveFallback) {
-    CopyMem (OutBuf, FallbackBuf, FallbackHdr.TotalSize);
-    *OutHdr = FallbackHdr;
-    FoundExact = TRUE;
-  }
-
-  FreePool (FallbackBuf);
-  FreePool (Intervals);
-  FreePool (Handles);
-  return FoundExact ? EFI_SUCCESS : EFI_NOT_FOUND;
-}
-
 STATIC EFI_STATUS
 ReadTopLevelVbmetaForSlot (
   IN  UINT8                 SlotIndex,
-  IN  UINT64                HoleHintLba,
   OUT UINT8                 *OutBuf,
   IN  UINTN                 OutBufMax,
   OUT NO_AVB_AVB0_SLICE_HDR *OutHdr,
-  OUT BOOLEAN               *OutFromLunHole OPTIONAL
+  OUT BOOLEAN               *OutFromRenamed OPTIONAL
   )
 {
   CONST CHAR16          *PartName;
@@ -1640,8 +1305,8 @@ ReadTopLevelVbmetaForSlot (
   if ((OutBuf == NULL) || (OutHdr == NULL) || (OutBufMax < 4096U)) {
     return EFI_INVALID_PARAMETER;
   }
-  if (OutFromLunHole != NULL) {
-    *OutFromLunHole = FALSE;
+  if (OutFromRenamed != NULL) {
+    *OutFromRenamed = FALSE;
   }
 
   PartName = (SlotIndex == 0U) ? L"vbmeta_a"
@@ -1659,40 +1324,18 @@ ReadTopLevelVbmetaForSlot (
   }
 
   if (SlotIndex == 0U) {
-    UINT8                 *RefBuf = AllocateZeroPool (NO_AVB_VBMETA_READ_SIZE);
-    NO_AVB_AVB0_SLICE_HDR RefHdr;
-    CONST UINT8           *RefPk = NULL;
-    UINT32                RefPkLen = 0;
-    EFI_STATUS            GapStatus;
-
-    ZeroMem (&RefHdr, sizeof (RefHdr));
-    if (RefBuf != NULL) {
-      EFI_BLOCK_IO_PROTOCOL *RefBlkIo = NULL;
-      UINT64                RefPartBytes = 0;
-      if (!EFI_ERROR (GetPartitionBlockIoAndSize (L"vbmeta_b", &RefBlkIo, &RefPartBytes)) &&
-          (RefPartBytes >= 256ULL)) {
-        UINT32 RefRead = (RefPartBytes < (UINT64)NO_AVB_VBMETA_READ_SIZE)
-                           ? (UINT32)RefPartBytes
-                           : (UINT32)NO_AVB_VBMETA_READ_SIZE;
-        if (!EFI_ERROR (ReadBlockIoBytesUnaligned (RefBlkIo, 0ULL, RefRead, RefBuf)) &&
-            !EFI_ERROR (ParseAndVerifyAvb0Slice (RefBuf, RefRead, &RefHdr)) &&
-            RefHdr.HashOk && (RefHdr.PkSize > 0U)) {
-          RefPk = RefBuf + RefHdr.PkAbsOff;
-          RefPkLen = RefHdr.PkSize;
+    /* Renamed zero-hole NO_AVB layout stores slot A top-level vbmeta under xbmeta_a. */
+    if (!EFI_ERROR (GetPartitionBlockIoAndSize (L"xbmeta_a", &BlkIo, &PartBytes)) &&
+        (PartBytes >= 256ULL)) {
+      UINT32 ToRead = (PartBytes < (UINT64)OutBufMax) ? (UINT32)PartBytes : (UINT32)OutBufMax;
+      if (!EFI_ERROR (ReadBlockIoBytesUnaligned (BlkIo, 0ULL, ToRead, OutBuf)) &&
+          !EFI_ERROR (ParseAndVerifyAvb0Slice (OutBuf, ToRead, OutHdr)) &&
+          OutHdr->HashOk) {
+        if (OutFromRenamed != NULL) {
+          *OutFromRenamed = TRUE;
         }
+        return EFI_SUCCESS;
       }
-    }
-
-    GapStatus = ReadTopLevelVbmetaFromLunGap (HoleHintLba, RefPk, RefPkLen,
-                                              OutBuf, OutBufMax, OutHdr);
-    if (RefBuf != NULL) {
-      FreePool (RefBuf);
-    }
-    if (!EFI_ERROR (GapStatus)) {
-      if (OutFromLunHole != NULL) {
-        *OutFromLunHole = TRUE;
-      }
-      return EFI_SUCCESS;
     }
   }
 
@@ -1766,8 +1409,8 @@ ResolveNoAvbOemPublicKey (
     return EFI_OUT_OF_RESOURCES;
   }
 
-  /* Prioritize top-level vbmeta_<active> then vbmeta_<other> (including LUN4 GPT hole)
-   * so verifiedBootKey matches AOSP libavb top-level validate_vbmeta_public_key(). */
+  /* Prioritize top-level vbmeta_<active> (including renamed xbmeta_a) then
+   * vbmeta_<other> so verifiedBootKey matches AOSP libavb top-level validate_vbmeta_public_key(). */
   if (PrimarySlot < 2U) {
     UINT8 TrySlots[2];
     UINTN SIdx;
@@ -1776,11 +1419,11 @@ ResolveNoAvbOemPublicKey (
     TrySlots[1] = SecondarySlot;
     for (SIdx = 0; SIdx < 2U; SIdx++) {
       NO_AVB_AVB0_SLICE_HDR TopHdr;
-      BOOLEAN               FromHole = FALSE;
+      BOOLEAN               FromRenamed = FALSE;
 
-      if (!EFI_ERROR (ReadTopLevelVbmetaForSlot (TrySlots[SIdx], 0ULL, Buf,
+      if (!EFI_ERROR (ReadTopLevelVbmetaForSlot (TrySlots[SIdx], Buf,
                                                  NO_AVB_VBMETA_READ_SIZE,
-                                                 &TopHdr, &FromHole)) &&
+                                                 &TopHdr, &FromRenamed)) &&
           (TopHdr.PkSize > 0U)) {
         if (OutPkBuf != NULL) {
           if (OutPkBufSize < (UINTN)TopHdr.PkSize) {
@@ -1792,7 +1435,7 @@ ResolveNoAvbOemPublicKey (
         *OutPkLen = TopHdr.PkSize;
         if ((OutSourceName != NULL) && (OutSourceNameSize > 0)) {
           CONST CHAR8 *Src = (TrySlots[SIdx] == 0U)
-                               ? (FromHole ? "vbmeta_a(lun4-hole)" : "vbmeta_a")
+                               ? (FromRenamed ? "xbmeta_a" : "vbmeta_a")
                                : "vbmeta_b";
           AsciiStrCpyS (OutSourceName, OutSourceNameSize, Src);
         }
@@ -2626,7 +2269,22 @@ LoadChainedAvb0SliceForNoAvb (
 
   if (EFI_ERROR (GetPartitionBlockIoAndSize (FullPartNameUnicode, &BlkIo, &PartBytes)) ||
       (PartBytes < 256ULL)) {
-    return EFI_NOT_FOUND;
+    CONST CHAR16 *AliasPart = NULL;
+    if ((AsciiStrCmp (ChainPartName, "pvmfw") == 0) &&
+        (StrCmp (FullPartNameUnicode, L"pvmfw_a") == 0)) {
+      AliasPart = L"qvmfw_a";
+    } else if ((AsciiStrCmp (ChainPartName, "pvmfw") == 0) &&
+               (StrCmp (FullPartNameUnicode, L"pvmfw_b") == 0)) {
+      AliasPart = L"qvmfw_b";
+    } else if ((AsciiStrCmp (ChainPartName, "vbmeta") == 0) &&
+               (StrCmp (FullPartNameUnicode, L"vbmeta_a") == 0)) {
+      AliasPart = L"xbmeta_a";
+    }
+    if ((AliasPart == NULL) ||
+        EFI_ERROR (GetPartitionBlockIoAndSize (AliasPart, &BlkIo, &PartBytes)) ||
+        (PartBytes < 256ULL)) {
+      return EFI_NOT_FOUND;
+    }
   }
 
   /* AOSP libavb (avb_slot_verify.c): partitions starting with "vbmeta" never
@@ -2706,12 +2364,11 @@ ComputeStandardAvb2VbhForNoAvb (
   NOAVB_VBH_REC_STATUS              StoreStatus = NOAVB_VBH_REC_INVALID;
   CONST PABL_NO_AVB_VBH_SLOT_RECORD *SlotRec = NULL;
   BOOLEAN                           HaveValidMiscSlot = FALSE;
-  UINT64                            HoleHintLba = 0ULL;
   UINT8                             *TopBuf = NULL;
   UINT8                             *SliceBuf = NULL;
   NO_AVB_AVB0_SLICE_HDR             TopHdr;
   BOOLEAN                           HaveTopVbmeta = FALSE;
-  BOOLEAN                           TopFromLunHole = FALSE;
+  BOOLEAN                           TopFromRenamed = FALSE;
   BOOLEAN                           LiveChainComplete = FALSE;
   BOOLEAN                           LiveChainKeysMatch = FALSE;
   UINT8                             LiveVbhSha256[AVB_SHA256_DIGEST_SIZE];
@@ -2757,13 +2414,12 @@ ComputeStandardAvb2VbhForNoAvb (
         ((SlotRec->Flags & PABL_NO_AVB_VBH_FLAG_VALID) != 0U) &&
         (PablNoAvbVbhValidateSlotRecord (SlotRec, SlotIndex) == NULL)) {
       HaveValidMiscSlot = TRUE;
-      HoleHintLba = SlotRec->VbmetaHoleFirstLba;
     }
   }
 
-  if (!EFI_ERROR (ReadTopLevelVbmetaForSlot (SlotIndex, HoleHintLba,
+  if (!EFI_ERROR (ReadTopLevelVbmetaForSlot (SlotIndex,
                                              TopBuf, NO_AVB_VBMETA_READ_SIZE,
-                                             &TopHdr, &TopFromLunHole))) {
+                                             &TopHdr, &TopFromRenamed))) {
     AvbSHA256Ctx RootCtx;
     AvbSHA256Ctx Vbh256Ctx;
     AvbSHA512Ctx Vbh512Ctx;
@@ -2933,7 +2589,7 @@ ComputeStandardAvb2VbhForNoAvb (
     CopyMem (OutRes->VbhSha256, LiveVbhSha256, AVB_SHA256_DIGEST_SIZE);
     CopyMem (OutRes->CmdlineDigest, LiveCmdlineDigest, LiveCmdlineDigestLen);
     AsciiStrCpyS (OutRes->SourceName, sizeof (OutRes->SourceName),
-                  TopFromLunHole ? "avb2-live-chain(lun4-hole)" : "avb2-live-chain");
+                  TopFromRenamed ? "avb2-live-chain(xbmeta_a)" : "avb2-live-chain");
     goto Done;
   }
 

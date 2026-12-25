@@ -1278,7 +1278,7 @@ int pabld_emit_update_hint_json_body(const char *misc_override, int slot)
     printf("\"detected_device\":"); pabld_print_json_escaped(cfg->detected_device); printf(",");
     printf("\"device_model\":"); pabld_print_json_escaped(cfg->device_model); printf(",");
     printf("\"effective_device\":"); pabld_print_json_escaped(cfg->effective_device_key); printf(",");
-    printf("\"gpt_hole_count\":%zu,", cfg->gpt_hole_count);
+    printf("\"gpt_hole_count\":0,");
     printf("\"active_slot\":"); pabld_print_json_escaped((slot >= 0) ? pabld_slot_suffix(slot) : "unknown"); printf(",");
     printf("\"boot_a_has_pabl\":%s,", boot_a_pabl ? "true" : "false");
     printf("\"boot_b_has_pabl\":%s,", boot_b_pabl ? "true" : "false");
@@ -1368,8 +1368,8 @@ int pabld_cmd_update_hint_get(int argc, char **argv)
     printf("Running PABL-FB   : %s (#%u)\n", run_pabl_name, run_pabl_code);
     printf("Primary Boot OS   : %s%s\n", primary_os_str,
            (oneshot_action == PABL_ONESHOT_FASTBOOT_MENU) ? " [one-shot PABL-FB armed]" : "");
-    printf("Device Profile    : %s (model=%s, device_id=%s, gpt_holes=%zu)\n",
-           cfg->effective_device_key, cfg->device_model, cfg->device_id, cfg->gpt_hole_count);
+    printf("Device Profile    : %s (model=%s, device_id=%s)\n",
+           cfg->effective_device_key, cfg->device_model, cfg->device_id);
     printf("Manifest URL      : %s\n", cfg->update_manifest_url);
     if (io_rc != 0) {
         fprintf(stderr, "misc+0x2000 Error : %s\n", err);

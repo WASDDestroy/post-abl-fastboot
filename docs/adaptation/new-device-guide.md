@@ -2,7 +2,7 @@
 
 [返回 README](../../README.md) | [平台适配与底层补丁](../platform-adaptation.md)
 
-本文档面向需要在高通 SM8750（`PakalaPkg`）及其他高通平台上适配 PABL-FB（Post-ABL Fastboot）与 `android_ota` 桥接模块的新机型开发者，按真实移植顺序说明从原厂固件解包、内存映射对齐、Post-ABL DXE 二进制补丁逆向、厂商库接入、声明式档案创建、OTA 空洞映射配置到编译校验与安全试机的完整流程。
+本文档面向需要在高通 SM8750（`PakalaPkg`）及其他高通平台上适配 PABL-FB（Post-ABL Fastboot）与 `android_ota` 桥接模块的新机型开发者，按真实移植顺序说明从原厂固件解包、内存映射对齐、Post-ABL DXE 二进制补丁逆向、厂商库接入、声明式档案创建、NO_AVB 分区表重命名布局到编译校验与安全试机的完整流程。
 
 > [!CAUTION]
 > **未经对目标版本原厂固件逆向验证前，严禁跨版本或跨机型直接套用 `SPMIDxe`、`PmicDxe`、`EXFG` 或 `QcomChargerDxeLA` 的二进制补丁偏移；错误的 PMIC / SPMI 寄存器写入或失控的充电/温控行为可能导致供电异常甚至永久损坏设备硬件。**
@@ -96,15 +96,13 @@
 - 厂商能力配置：`oem_profile`（`library`、各布尔开关、`fastboot_hotkey`、`boot_hw_wdog_guard`）。
 - 自动化校验断言：`verify` 下的 `expected_resolution`、`smbios_tokens`、`abl_product`、`banner_model`、`omitted_dxe_guids`、`required_dxe_guids`、`required_raw_files`、`apriori_order`、`dxe_binary_patches`（逐项校验所有补丁偏移与期望十六进制字节）、`memory_map_checks`、`sec_finder_token`、`dload_cookie_addr` 与 `check_bds_linuxloader_only`。
 
-## 7. 配置 `android_ota` 分区表空洞映射
+## 7. NO_AVB 分区表重命名布局与 `android_ota` 零配置适配
 
-若目标机型采用去除了 `vbmeta_a`、`pvmfw_a`、`pvmfw_b` 的三洞 NO_AVB LUN4 GPT 布局，需要为 `android_ota` 模块补齐内置影子设备预设：
+在零空洞更名布局下，`android_ota` 模块已不再需要按机型在源码中硬编码 LUN4 LBA 空洞表：
 
-1. 从目标机型的 `gpt_main4.bin` 或 `rawprogram4.xml` 查出 `vbmeta_a`、`pvmfw_a`、`pvmfw_b` 的精确 `first_lba` 与 `num_lbas`（sectors），以及 `backup_lba`、`last_usable_lba`、`num_entries` 和紧邻分区范围。
-2. 在 `android_ota/src/lun4_gpt.c` 中新增 `<DEVICE>_GPT_HOLES[]` 常量表、设备别名匹配函数 `is_<device>_alias()`（覆盖设备代号、`ro.product.model` 常见区域 SKU 及 `<soc>/<device>`），并在 `lookup_builtin_preset()` 中注册。
-3. 在 `android_ota/src/test_lun4_gpt.c` 中补充内置别名查找测试、`pabl_parse_gpt_holes_spec()` 解析测试以及基于真实分区邻接几何的合成 GPT4 校验用例（验证三洞通过、原厂分区精确匹配通过、重叠恶意分区拦截）。
-4. 同步更新 `android_ota/module_template/customize.sh` 注释及 `docs/android-ota-bridge.md` 说明。
-5. 若目标机型不需要 LUN4 三洞映射（例如通过其他槽位或无需隐藏这三个分区），`gpt_holes=auto` 对未建档机型自动设为 `0` 洞，仅启用 `boot`/`init_boot` 与 `pinned_partitions` 影子。
+1. 使用 `scripts/gpt_tool.py patch <stock_gpt_main4.bin> --both --fastboot-both`（或配合 `--patch-xml`）直接基于目标机型的原厂 `gpt_main4.bin` 生成零空洞更名 GPT4（`vbmeta_a -> xbmeta_a` 并设为非活动 `TypeGUID`，若机型存在 `pvmfw_a`/`pvmfw_b` 则自动更名为 `qvmfw_a`/`qvmfw_b`）。
+2. `pabld` 在开机后会自动发现 `/dev/block/by-name` 中的 `xbmeta_a`、`qvmfw_a`、`qvmfw_b`，自动对齐其 SELinux 安全上下文并在 `update_engine` 私有命名空间内符号链接回 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，无需为新机型修改 `android_ota` C 源码或手动填写 `config.conf`。
+3. 如目标机型原厂不存在 `pvmfw` 分区，工具与守护进程均会自动仅处理 `xbmeta_a`；若目标机型为非 NO_AVB 机型（保留原厂 `vbmeta_a`），守护进程自动跳过别名映射，仅保留 `boot`/`init_boot` 与 `pinned_partitions` 影子。
 
 ## 8. 构建、校验与非破坏性试机
 

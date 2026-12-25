@@ -6,7 +6,7 @@
 
 ## 已建档与参考机型
 
-- `sm8750/lenovo-tb522`（Lenovo Legion Tab Y900 13" / `TB522FU` / `mojito`，SM8750 / `PakalaPkg`）：已实机验证。具备 `oemowninfo`、RPMB `OemRegion`、`BoardIdDxe`、`BL_UNLOCK_SN1/2`、无基带 Wi-Fi-only 占位、7 个 Post-ABL 兼容性 DXE 补丁以及 LUN4 统一三洞分区布局。
+- `sm8750/lenovo-tb522`（Lenovo Legion Tab Y900 13" / `TB522FU` / `mojito`，SM8750 / `PakalaPkg`）：已实机验证。具备 `oemowninfo`、RPMB `OemRegion`、`BoardIdDxe`、`BL_UNLOCK_SN1/2`、无基带 Wi-Fi-only 占位、7 个 Post-ABL 兼容性 DXE 补丁以及 NO_AVB LUN4 零空洞更名分区布局（`xbmeta_a` / `qvmfw_a` / `qvmfw_b`）。
 - `TB710FU`（SM8650，分支参考）：存在 RPMB `OemRegion`、`BoardIdDxe` 与 `BL_UNLOCK_SN1/2`，但该机型分区表中不存在 `oemowninfo` 分区。
 
 ## `OemPlatformLibLenovo` 能力开关矩阵
@@ -28,7 +28,7 @@
 1. 设备目录与库绑定：在 `src_overlay/Platforms/<Pkg>/Device/<vendor>-<model>/` 下维护 `Defines.dsc.inc`（设置 `DEFINE OEM_PLATFORM_LIB_INF = QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf`）、`PcdsFixedAtBuild.dsc.inc`、`PlatformMemoryMapLib`（确保 `"Kernel Log"` 供动态 `ramoops` / `LIVE_RING` 发现）及显示面板 XML。
 2. 声明式设备配置：新建 `config/devices/<soc>/lenovo-<model>.json`，设置 `"aliases"`（对应 `ro.product.device` / `ro.product.model`）、`"bootshim"`、`"bootimg"`（v3/v4 与页面大小）、`"oem_profile"`（`"library": "lenovo"` 与对应的 5 项布尔字段）以及 `"verify"`（分辨率、SMBIOS、内存窗口、必要 DXE 与二进制补丁断言）。
 3. 原厂 DXE 兼容性分析：从原厂读取/解包 UEFI FV 提取核心驱动，重点核对 `ClockDxe` 显示时钟投票（CESTA）、`SPMIDxe` / `PmicDxe` 只读写保护、`QcomChargerDxeLA` 电压与温度查询、`UFSDxe` / `UsbConfigDxe` 外设状态保留以及 `BoardIdDxe` 依赖协议；具体参考 [TB522FU 底层补丁说明](../platform-adaptation.md)。
-4. BootImg 与 OTA 桥接核对：确认目标机型的 `boot` / `init_boot` 分区布局；在 `android_ota` 侧，`pabld` 仅对 `mojito` / `TB522FU` / `lenovo-tb522` 自动启用内置 LUN4 三洞映射，其余未配置洞表的联想机型默认启用 `gpt_holes=0` 仅保留 `boot`/`pinned`/`init_boot` 影子与 `TrailingBoot` 迁移（如有独立洞布局可在 `/data/adb/pabl_ota/config.conf` 手动配置 `gpt_holes`）。
+4. BootImg 与 OTA 桥接核对：确认目标机型的 `boot` / `init_boot` 分区布局；使用 `scripts/gpt_tool.py`（`noavb-rename`）基于本机原厂 `gpt_main4.bin` 生成零空洞更名分区表后，`android_ota` 的 `pabld` 会零配置自动将 `xbmeta_a`、`qvmfw_a`、`qvmfw_b` 映射给 `update_engine`，无需编写机型专属 LBA 空洞表（旧版打洞用户升级新版模块时自动迁移）。
 
 > [!CAUTION]
 > **未经原厂二进制逆向确认前，严禁在新机型上盲目复用其他机型的 `SPMIDxe`、`PmicDxe` 或 `QcomChargerDxeLA` 补丁偏移；错误的 PMIC / SPMI 寄存器写入或失效的电池温控配置可能导致供电异常、热失控甚至永久损坏设备硬件。**

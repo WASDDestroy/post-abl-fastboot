@@ -84,7 +84,7 @@ PABL-FB 同时修复了高通上游 ABL 中 `PatchGpt` 与 `WriteGpt` 的多处�
 
 - 常规命令默认始终放行：`fetch:`、`flash:`（非关键分区）、`erase:`（非关键分区）、`set_active`、`boot`、`snapshot-update cancel` 不再检查设备锁状态，在锁定或解锁状态下均可直接执行。
 - 关键分区与分区表写保护：以下前缀匹配的分区在 `flash:`（含 meta 镜像内嵌子分区）、`erase:` 及单端 GPT 合成路径中均强制要求 `IsUnlockCritical()` 为真（即已执行 `fastboot flashing unlock_critical`），否则拒绝并返回 `FAIL Flashing/Erase is not allowed for Critical Partitions` 或 `FAIL Single-sided GPT requires unlock_critical`：
-  - 引导固件与分区表：`abl`、`rpm`、`tz`、`sdi`、`xbl`、`hyp`、`pmic`、`bootloader`、`devinfo`、`partition`（含 `partition:<LUN>` 与 `partition-erase:<LUN>`）、`mibib`、`devcfg`、`ddr`、`frp`、`cdt`、`cmnlib`、`cmnlib64`、`keymaster`、`mdtp`、`aop`、`multiimgoem`、`secdata`、`imagefv`、`qupfw`、`uefisecapp`、`shrm`、`cpucp`、`storsec`、`pvmfw`
+  - 引导固件与分区表：`abl`、`rpm`、`tz`、`sdi`、`xbl`、`hyp`、`pmic`、`bootloader`、`devinfo`、`partition`（含 `partition:<LUN>` 与 `partition-erase:<LUN>`）、`mibib`、`devcfg`、`ddr`、`frp`、`cdt`、`cmnlib`、`cmnlib64`、`keymaster`、`mdtp`、`aop`、`multiimgoem`、`secdata`、`imagefv`、`qupfw`、`uefisecapp`、`shrm`、`cpucp`、`storsec`、`pvmfw`、`qvmfw`
   - 底层持久化与出厂校准分区：`persist`、`oemowninfo`、`modemst`（覆盖 `modemst1`/`modemst2`）、`fsg`
 - `misc` 分区刷新提示：`misc` 可直接通过 `fastboot flash misc` / `fastboot erase misc` 写入或擦除；操作完成后固件会立即重载 `misc + 0x1000` 的 `POST_ABL_MISC_CFG` 缓存及关联 Fastboot 变量（`log-display`、`record-early-klog`、`primary-boot-os`），并通过 `INFO misc cleared; Post-ABL persistent config reset and reloaded` 或 `INFO misc flashed; Post-ABL persistent config reloaded` 提示用户持久化配置已重置或重载。
 
@@ -291,6 +291,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot > EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem poweroff` | 调用 `ShutdownDevice()` 立即关闭设备电源（正常模式与拒绝条款后的恢复原厂模式均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
+| `fastboot oem migrate-gpt [dry-run\|apply]` | 将旧版 NO_AVB 删分区打洞 LUN4 GPT 无损原地迁移为零空洞更名布局（`xbmeta_a` 及可选 `qvmfw_a`/`qvmfw_b`）：基于纯 GPT A/B 拓扑对称性定位空洞（无需 AVB Footer 或原厂签名，兼容第三方 ROM 与全零空洞），按 `StartingLBA` 排序消除中段全零项并经两阶段安全写盘；`dry-run` 仅预演不写盘，`apply`（默认）落盘并立即重枚举分区表与刷新界面 |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态、标准 AOSP `libavb` 整链 VBH 来源/摘要/切片数与尾随内核公钥匹配状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
 | `fastboot oem wdog-test [status\|probe\|bite [ms]]` | 诊断 Gunyah Hypervisor 硬件看门狗 SMC（`0x86000005`..`0x86000008`）：`status` 查询状态，`probe` 非复位试探设时/启用/喂狗/关闭链路，`bite [ms]`（100..30000 ms，默认 2000）在刷盘 `logfs` 后启用硬件看门狗并死循环等待硬件咬死触发以验证复位行为 |
@@ -317,13 +318,13 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar trailing-boot` | 查询当前活动槽位尾随内核的存在性、有效大小、头版本与偏移 |
 | `fastboot getvar primary-boot-os` | 查询持久化默认启动目标：`fastboot`、`esp` 或 `android` |
 | `fastboot getvar oem-rot-status` | 查询 `NO_AVB` OEM RoT 状态：`ok`、`unlocked`、`fallback` 或 `error` |
-| `fastboot getvar oem-rot-source` | 查询当前解析到 OEM 公钥的分区或回退来源（优先顶层 `vbmeta_<slot>` 及 LUN4 GPT 空洞，回退 `vbmeta_system_<slot>`） |
+| `fastboot getvar oem-rot-source` | 查询当前解析到 OEM 公钥的分区或回退来源（优先顶层 `vbmeta_<slot>` 与 `xbmeta_a`，回退 `vbmeta_system_<slot>`） |
 | `fastboot getvar oem-rot-pk-len` | 查询送入 KeyMint 的 `PublicKey` 字节长度（原厂 RSA-4096 为 `1032`） |
 | `fastboot getvar oem-rot-pk-sha256` | 查询 `PublicKey` 的 64 位小写 SHA-256 十六进制摘要 |
 | `fastboot getvar oem-rot-digest-sha256` | 查询按 `GREEN/Locked` 计算的 `RotDigest`（`SHA256(PublicKey \|\| 0x00)`）64 位小写十六进制摘要 |
 | `fastboot getvar oem-rot-os-ver` / `oem-rot-spl` | 查询 `NO_AVB` 路径拟送入 KeyMint BootState 的 `SystemVersion` 与 `SystemSecurityLevel` 十六进制值 |
 | `fastboot getvar oem-rot-frs` | 只读查询 `DeviceInfo` 中 FRS（Factory Reset Secret）种子状态：`ready`、`pending-fdr`、`absent` 或 `unknown`（不输出种子明文） |
-| `fastboot getvar oem-rot-vbh-source` | 查询当前生效的 `NO_AVB` VerifiedBootHash 来源（如 `avb2-live-chain`、`avb2-live-chain(lun4-hole)`、`avb2-misc-record`、`stock-avb-chain-static-first-install` 等） |
+| `fastboot getvar oem-rot-vbh-source` | 查询当前生效的 `NO_AVB` VerifiedBootHash 来源（如 `avb2-live-chain`、`avb2-live-chain(xbmeta_a)`、`avb2-misc-record`、`stock-avb-chain-static-first-install` 等） |
 | `fastboot getvar oem-rot-vbh-sha256` | 查询送入 KeyMint / SPU `SetVerifiedBootHash()` 的 32 字节整链 SHA-256 摘要（64 位小写十六进制） |
 | `fastboot getvar oem-rot-vbh-size` | 查询整条 VBMeta 链切片拼接后的总字节长度（对应 `androidboot.vbmeta.size`） |
 | `fastboot getvar oem-rot-vbh-slices` | 查询整条 VBMeta 链包含的 `AVB0` 切片数量（顶层 `vbmeta` + 全部链式分区） |

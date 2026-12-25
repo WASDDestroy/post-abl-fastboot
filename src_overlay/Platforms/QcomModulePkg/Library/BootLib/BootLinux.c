@@ -3181,9 +3181,14 @@ ResolveNoAvbVbmetaPartUuid (
     StrCatS (PartName, MAX_GPT_NAME_SIZE, GetCurrentSlotSuffix ().Suffix);
   }
   PtnIdx = GetPartitionIndex (PartName);
+  if ((PtnIdx == INVALID_PTN) && Info->MultiSlotBoot &&
+      (StrCmp (GetCurrentSlotSuffix ().Suffix, L"_a") == 0)) {
+    /* Renamed zero-hole NO_AVB layout preserves slot A vbmeta UniquePartitionGUID under xbmeta_a. */
+    PtnIdx = GetPartitionIndex ((CHAR16 *)L"xbmeta_a");
+  }
   if (PtnIdx == INVALID_PTN) {
     /* Mirrors AOSP avb_sub_cmdline(using_boot_for_vbmeta=true) when vbmeta_<slot>
-     * is absent from GPT (e.g. LUN4 GPT hole layout on slot_a). */
+     * and xbmeta_a are absent from GPT. */
     StrCpyS (PartName, MAX_GPT_NAME_SIZE, L"boot");
     if (Info->MultiSlotBoot) {
       StrCatS (PartName, MAX_GPT_NAME_SIZE, GetCurrentSlotSuffix ().Suffix);

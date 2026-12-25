@@ -262,6 +262,11 @@ UpdatePartitionTable (UINT8 *GptImage,
                       GPT_UPDATE_INFO_CB InfoCb OPTIONAL,
                       CHAR8 *ErrMsg OPTIONAL,
                       UINTN ErrMsgSize);
+EFI_STATUS
+MigrateLegacyHoleGptToRenamed (BOOLEAN DryRun,
+                               GPT_UPDATE_INFO_CB InfoCb OPTIONAL,
+                               CHAR8 *SummaryBuf OPTIONAL,
+                               UINTN SummaryBufSize);
 UINT32 GetPartitionLunFromIndex (UINT32);
 INT32
 GetPartitionIdxInLun (CHAR16 *Pname, UINT32 Lun);

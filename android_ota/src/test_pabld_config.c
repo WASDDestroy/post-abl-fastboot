@@ -136,8 +136,7 @@ int main(void)
     assert(strcmp(pabld_cfg()->pinned[2].selinux_ctx, SELINUX_CTX_RECOVERY_BLK) == 0);
     assert(pabld_cfg()->ksud_patch_ota == 0);
     assert(pabld_cfg()->use_pinned_pabl_fb == 1);
-    assert(pabld_cfg()->gpt_holes_config_error == 0);
-    assert(pabld_cfg()->gpt_hole_count > 0); /* tb522 built-in GPT holes resolved! */
+    assert(strcmp(pabld_cfg()->effective_device_key, "tb522") == 0);
 
     /* Policy-only reload updates policy booleans/kmi without clobbering runtime pinned_count */
     const char *pkeys[] = { "pinned_partitions", "ksud_patch_ota", "ksud_kmi" };
@@ -148,13 +147,12 @@ int main(void)
     assert(pabld_cfg()->ksud_patch_ota == 1);
     assert(strcmp(pabld_cfg()->ksud_kmi, "android15-6.6") == 0);
 
-    /* Invalid gpt_holes spec sets gpt_holes_config_error */
+    /* Legacy gpt_holes key in config.conf is safely ignored after rename migration */
     const char *bkeys[] = { "gpt_holes" };
-    const char *bvals[] = { "not_a_valid_hole_spec:xyz" };
+    const char *bvals[] = { "tb522" };
     assert(pabld_update_config_kv_batch(cfg_file, bkeys, bvals, 1, err, sizeof(err)) == 0);
     pabld_load_config_from_path(cfg_file);
-    assert(pabld_cfg()->gpt_holes_config_error == 1);
-    assert(pabld_cfg()->gpt_hole_count == 0);
+    assert(strcmp(pabld_cfg()->effective_device_key, "tb522") == 0);
 
     /* 5. Directory entry comparator */
     pabld_list_dir_ent_t ents[4] = {

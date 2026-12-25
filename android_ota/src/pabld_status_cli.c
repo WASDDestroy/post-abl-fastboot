@@ -716,9 +716,8 @@ int pabld_cmd_status(void)
     int slot = pabld_detect_active_slot();
     char fp[256] = {0};
     pabld_get_build_fingerprint(fp, sizeof(fp));
-    printf("Device Profile    : %s (model=%s, device_id=%s, gpt_holes=%zu, spec=%s)\n",
-           cfg->effective_device_key, cfg->device_model, cfg->device_id,
-           cfg->gpt_hole_count, cfg->gpt_holes_spec);
+    printf("Device Profile    : %s (model=%s, device_id=%s)\n",
+           cfg->effective_device_key, cfg->device_model, cfg->device_id);
     printf("Active Slot       : %s\n", (slot >= 0) ? pabld_slot_suffix(slot) : "unknown");
     printf("Build Fingerprint : %s\n", fp);
     printf("Pinned Partitions :");
@@ -977,11 +976,11 @@ int pabld_cmd_status(void)
     if (!alive) {
         printf("Shadow Devices    : UNKNOWN (daemon offline)\n");
     } else if (holes_ready == 1 && strcmp(lun4, "none") == 0) {
-        printf("Shadow Devices    : READY (loops=%lu, gpt_holes=none)\n", loops);
+        printf("Shadow Devices    : READY (loops=%lu, gpt_mode=direct)\n", loops);
     } else if (holes_ready == 1) {
-        printf("Shadow Devices    : READY (loops=%lu, lun4=%s)\n", loops, lun4);
+        printf("Shadow Devices    : READY (loops=%lu, gpt_mode=%s)\n", loops, lun4);
     } else if (holes_ready == 0) {
-        printf("Shadow Devices    : NOT READY (setup failed, loops=%lu, lun4=%s; MIGRATE fail-closed)\n",
+        printf("Shadow Devices    : NOT READY (setup failed, loops=%lu, gpt_mode=%s; MIGRATE fail-closed)\n",
                loops, lun4);
     } else {
         printf("Shadow Devices    : UNKNOWN (daemon does not report holes_ready)\n");

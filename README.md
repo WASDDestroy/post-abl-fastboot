@@ -56,7 +56,7 @@
 
 新增高通 SoC 或不同 OEM 机型时，通用核心与各厂商扩展能力完全解耦，可按厂商速查指引快速核对配置与兼容性要点：
 
-- [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 OTA 空洞映射的完整移植步骤。
+- [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 NO_AVB 分区表重命名布局的完整移植步骤。
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
 - [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）与 Xiaomi 12S（`mayfly`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
@@ -79,8 +79,9 @@
 1. 刷入当前活动插槽的 `boot`
 2. 修补 GPT4 的主分区表：
    - 根据工具不同，该分区表可能显示为 LUN4 的 `PrimaryGPT` 或者直接显示 `gpt_main4`，先将它读出。
-   - 使用一个分区表编辑器删除其中的 `vbmeta_a`，如有 `pvmfw` 系列分区，则一并删去 `pvmfw_a`, `pvmfw_b`
-   - 保存修补后的分区表文件并重新通过 EDL 刷入
+   - 使用随附的 `scripts/gpt_tool.py`（`noavb-rename` 模式）将 `vbmeta_a` 重命名为 `xbmeta_a`（并设回非活动 TypeGUID），如有 `pvmfw` 系列分区则将 `pvmfw_a`、`pvmfw_b` 分别重命名为 `qvmfw_a`、`qvmfw_b`；该零空洞布局可直接安全配合原厂 Fastboot 或 EDL 刷入（不再建议直接删除分区表项）。
+   - 保存修补后的分区表文件并重新通过 EDL 或原厂 Fastboot（`fastboot flash partition:4`）刷入。
+   - 若你此前已使用旧版删分区打洞布局，升级新版 PABL-FB 或 OTA Bridge 模块时可通过 `customize.sh` 自动备份并迁移，或手动运行 `pabld migrate-gpt --apply` / `fastboot oem migrate-gpt` 完成无损升级。
 3. （可选）如果你的设备的当前系统版本不支持 NO_AVB，则需要更换固件分区：
    - 下载一个老版本刷机包，建议使用 2026 年 2 月之前发布的线刷包
    - 提取其中的 `abl` （可能是 `abl.img` 或 `abl.elf`）和 `xbl`（可能是 `xbl.img` 或 `xbl_s.melf`）并通过 EDL 刷入活动插槽。
@@ -179,7 +180,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 
 项目的所有底层技术细节、命令用法与编译刷入说明已按类别整理至 `docs/` 目录：
 
-- [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 空洞配置全流程。
+- [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 桥接配置全流程。
 - [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
 - [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）与 Xiaomi 12S（`mayfly`，非 NO_AVB 参考实现）的内存映射、电量计与 DXE 补丁及实机验证记录。
 - [一加设备适配速查](docs/adaptation/oneplus.md)：适配文档骨架。
@@ -207,5 +208,5 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 
 关于仓内闭源 DXE 文件的说明与规划：
 
-- 当前仓库部分机型目录下暂存的原厂高通/OEM 闭源 DXE 驱动、硬件配置与分区表模板归高通及对应设备厂商所有，明确排除在本项目许可授权范围之外（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；
+- 当前仓库部分机型目录下暂存的原厂高通/OEM 闭源 DXE 驱动与硬件配置归高通及对应设备厂商所有，明确排除在本项目许可授权范围之外（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；
 - 本项目后续将逐步移除仓库内所有闭源 DXE 二进制文件，转为通过自动化脚本从用户本地持有的原厂固件包中自动提取并应用补丁。

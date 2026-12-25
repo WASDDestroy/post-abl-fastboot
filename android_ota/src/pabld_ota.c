@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "pabld_ota.h"
+#include "gpt_migrate.h"
 #include "noavb_vbh_capture.h"
 #include "pabld_baseline.h"
 #include "pabld_config.h"
@@ -29,6 +30,8 @@
 static int g_active_slot = -1; /* 0 = _a, 1 = _b */
 static shadow_loop_t g_loops[MAX_SHADOW_LOOPS];
 static size_t g_loop_count = 0;
+static shadow_alias_t g_aliases[MAX_SHADOW_ALIASES];
+static size_t g_alias_count = 0;
 static int g_holes_ready = 0;
 static char g_lun4_dev[PATH_MAX] = {0};
 static pthread_mutex_t g_ota_status_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -355,101 +358,73 @@ static int setup_shadow_devices(void)
     const pabld_config_t *cfg = pabld_cfg();
     detach_stale_loops();
 
-    if (cfg->gpt_holes_config_error) {
-        pabld_log_msg("ERROR", "invalid gpt_holes config: %s", cfg->gpt_holes_config_err);
+    pthread_mutex_lock(&g_ota_status_lock);
+    g_alias_count = 0;
+    memset(g_aliases, 0, sizeof(g_aliases));
+    pthread_mutex_unlock(&g_ota_status_lock);
+
+    /* 1. Detect GPT layout & set up direct renamed-partition aliases (no hole loops or raw LUN4 writes) */
+    pabl_gpt_layout_t layout = pabld_detect_runtime_gpt_layout();
+    if (layout == PABL_GPT_LAYOUT_LEGACY_HOLE) {
+        pthread_mutex_lock(&g_ota_status_lock);
+        snprintf(g_lun4_dev, sizeof(g_lun4_dev), "legacy-hole");
+        pthread_mutex_unlock(&g_ota_status_lock);
+        pabld_log_msg("ERROR",
+                      "Legacy hole GPT detected (vbmeta_a and xbmeta_a both absent). "
+                      "Run `pabld migrate-gpt --apply` (or `fastboot oem migrate-gpt`) and reboot.");
         return -1;
     }
 
-    if (cfg->gpt_hole_count > 0) {
-        char lun4_dev[PATH_MAX] = {0};
-        uint64_t lun4_sz = 0;
-        char lun4_err[256] = {0};
-        if (pabld_resolve_lun4_dev(cfg->gpt_holes, cfg->gpt_hole_count,
-                                   lun4_dev, sizeof(lun4_dev), &lun4_sz,
-                                   lun4_err, sizeof(lun4_err)) != 0) {
-            pabld_log_msg("ERROR", "resolve LUN4 failed: %s", lun4_err);
-            return -1;
-        }
-        pthread_mutex_lock(&g_ota_status_lock);
-        snprintf(g_lun4_dev, sizeof(g_lun4_dev), "%s", lun4_dev);
-        pthread_mutex_unlock(&g_ota_status_lock);
-        pabld_log_msg("INFO", "Resolved LUN4 whole-disk device: %s (%llu B, holes=%zu)",
-                      lun4_dev, (unsigned long long)lun4_sz, cfg->gpt_hole_count);
+    {
+        static const struct {
+            const char *logical_name;
+            const char *renamed_name;
+        } k_alias_pairs[] = {
+            { "vbmeta_a", "xbmeta_a" },
+            { "pvmfw_a",  "qvmfw_a"  },
+            { "pvmfw_b",  "qvmfw_b"  },
+        };
 
-        int sde_fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
-        if (sde_fd < 0) {
-            pabld_log_msg("ERROR", "open %s failed: %s", lun4_dev, strerror(errno));
-            return -1;
-        }
+        /* Mirror stock vbmeta_b SELinux block context so update_engine can access
+         * renamed partitions natively on stock and custom ROMs alike. */
+        char ref_ctx[96];
+        pabld_resolve_part_selinux_ctx("vbmeta", 1, ref_ctx, sizeof(ref_ctx));
 
-        /* 1. Setup RW loops for configured GPT hole partitions */
-        for (size_t i = 0; i < cfg->gpt_hole_count && g_loop_count < MAX_SHADOW_LOOPS; i++) {
-            const pabl_gpt_hole_def_t *h = &cfg->gpt_holes[i];
-            shadow_loop_t *sl = &g_loops[g_loop_count];
-            memset(sl, 0, sizeof(*sl));
-            snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", h->name);
-            snprintf(sl->backing_path, sizeof(sl->backing_path), "%s/hole_%s.img", PABL_WORK_DIR, h->name);
-            snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", h->selinux_ctx);
-            sl->is_hole = 1;
-            sl->hole_index = i;
-
-            int bfd = open(sl->backing_path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-            if (bfd < 0) {
-                close(sde_fd);
-                pabld_log_msg("ERROR", "create %s failed: %s", sl->backing_path, strerror(errno));
-                return -1;
+        for (size_t i = 0; i < sizeof(k_alias_pairs) / sizeof(k_alias_pairs[0]) &&
+                           g_alias_count < MAX_SHADOW_ALIASES; i++) {
+            char existing_dev[PATH_MAX];
+            char renamed_dev[PATH_MAX];
+            if (pabld_resolve_real_part_dev(k_alias_pairs[i].logical_name,
+                                            existing_dev, sizeof(existing_dev)) == 0) {
+                continue;
             }
-            uint64_t off = h->first_lba * PABL_SECTOR_SIZE;
-            uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
-            if (pabld_copy_fd_region(sde_fd, off, bfd, 0, byte_len) != 0) {
-                int cerr = errno;
-                close(bfd);
-                close(sde_fd);
-                pabld_log_msg("ERROR",
-                              "failed seeding GPT hole %s: copy from %s (off=%llu len=%llu disk_sz=%llu) failed: %s",
-                              h->name, lun4_dev, (unsigned long long)off,
-                              (unsigned long long)byte_len, (unsigned long long)lun4_sz,
-                              (cerr == ENODATA) ? "unexpected EOF" : strerror(cerr));
-                return -1;
+            if (pabld_resolve_real_part_dev(k_alias_pairs[i].renamed_name,
+                                            renamed_dev, sizeof(renamed_dev)) != 0) {
+                continue;
             }
-            if (fsync(bfd) != 0) {
-                int ferr = errno;
-                close(bfd);
-                close(sde_fd);
-                pabld_log_msg("ERROR", "failed seeding GPT hole %s: fsync %s failed: %s",
-                              h->name, sl->backing_path, strerror(ferr));
-                return -1;
+            if (lsetxattr(renamed_dev, "security.selinux", ref_ctx, strlen(ref_ctx) + 1U, 0) != 0) {
+                pabld_log_msg("WARN", "lsetxattr(%s, %s) failed: %s",
+                              renamed_dev, ref_ctx, strerror(errno));
             }
-            if (pabl_sha256_fd(bfd, 0, byte_len, sl->init_sha256) != 0) {
-                int herr = errno;
-                close(bfd);
-                close(sde_fd);
-                pabld_log_msg("ERROR", "failed seeding GPT hole %s: sha256 %s failed: %s",
-                              h->name, sl->backing_path, strerror(herr));
-                return -1;
-            }
-            close(bfd);
-
-            if (attach_loop_device(sl->backing_path, 0, sl->selinux_ctx,
-                                   &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) != 0) {
-                close(sde_fd);
-                return -1;
-            }
-            pabld_log_msg("INFO", "GPT hole shadow: %s -> %s (LBA %llu..%llu)",
-                          sl->byname_name, sl->loop_dev,
-                          (unsigned long long)h->first_lba,
-                          (unsigned long long)(h->first_lba + h->num_lbas - 1));
+            shadow_alias_t *al = &g_aliases[g_alias_count];
+            snprintf(al->byname_name, sizeof(al->byname_name), "%s", k_alias_pairs[i].logical_name);
+            snprintf(al->source_part, sizeof(al->source_part), "%s", k_alias_pairs[i].renamed_name);
+            snprintf(al->real_dev, sizeof(al->real_dev), "%s", renamed_dev);
+            snprintf(al->selinux_ctx, sizeof(al->selinux_ctx), "%s", ref_ctx);
+            pabld_log_msg("INFO", "Renamed partition alias: %s -> %s (%s, ctx=%s)",
+                          al->byname_name, al->real_dev, al->source_part, al->selinux_ctx);
             pthread_mutex_lock(&g_ota_status_lock);
-            g_loop_count++;
+            g_alias_count++;
             pthread_mutex_unlock(&g_ota_status_lock);
         }
-        close(sde_fd);
-    } else {
+
         pthread_mutex_lock(&g_ota_status_lock);
-        snprintf(g_lun4_dev, sizeof(g_lun4_dev), "none");
+        if (g_alias_count > 0) {
+            snprintf(g_lun4_dev, sizeof(g_lun4_dev), "alias-map(%zu)", g_alias_count);
+        } else {
+            snprintf(g_lun4_dev, sizeof(g_lun4_dev), "none");
+        }
         pthread_mutex_unlock(&g_ota_status_lock);
-        pabld_log_msg("INFO", "No GPT holes configured (device=%s, spec=%s); skipping LUN4 hole shadow loops",
-                      cfg->effective_device_key, cfg->gpt_holes_spec);
     }
 
     /* 2. Setup RO shadow for active slot boot_<active> */
@@ -678,6 +653,16 @@ int pabld_inject_ns_mount(const char *dir_path, const symlink_ent_t *ents, size_
         }
     }
 
+    for (size_t i = 0; i < g_alias_count; i++) {
+        char link_p[PATH_MAX];
+        snprintf(link_p, sizeof(link_p), "%s/%s", dir_path, g_aliases[i].byname_name);
+        unlink(link_p);
+        if (symlink(g_aliases[i].real_dev, link_p) != 0) {
+            return -1;
+        }
+        (void)lsetxattr(link_p, "security.selinux", SELINUX_CTX_LNK, sizeof(SELINUX_CTX_LNK), 0);
+    }
+
     for (size_t i = 0; i < g_loop_count; i++) {
         char link_p[PATH_MAX];
         snprintf(link_p, sizeof(link_p), "%s/%s", dir_path, g_loops[i].byname_name);
@@ -720,43 +705,6 @@ void pabld_ota_shutdown_cleanup(void)
     pthread_mutex_unlock(&g_mig_lock);
 }
 
-static int check_dirty_gpt_holes_locked(char *reason, size_t reason_sz)
-{
-    const pabld_config_t *cfg = pabld_cfg();
-    for (size_t i = 0; i < g_loop_count; i++) {
-        shadow_loop_t *sl = &g_loops[i];
-        if (!sl->is_hole) continue;
-        if (sl->hole_index >= cfg->gpt_hole_count) continue;
-        const pabl_gpt_hole_def_t *h = &cfg->gpt_holes[sl->hole_index];
-        uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
-
-        if (sl->loop_dev[0] != '\0') {
-            int lfd = open(sl->loop_dev, O_RDONLY | O_CLOEXEC);
-            if (lfd >= 0) {
-                (void)ioctl(lfd, BLKFLSBUF, 0);
-                close(lfd);
-            }
-        }
-        int bfd = open(sl->backing_path, O_RDONLY | O_CLOEXEC);
-        if (bfd < 0) {
-            if (reason && reason_sz) {
-                snprintf(reason, reason_sz, "dirty_gpt_hole:%s", sl->byname_name);
-            }
-            return 1;
-        }
-        uint8_t cur_sha[32];
-        int hrc = pabl_sha256_fd(bfd, 0, byte_len, cur_sha);
-        close(bfd);
-        if (hrc != 0 || memcmp(cur_sha, sl->init_sha256, 32) != 0) {
-            if (reason && reason_sz) {
-                snprintf(reason, reason_sz, "dirty_gpt_hole:%s", sl->byname_name);
-            }
-            return 1;
-        }
-    }
-    return 0;
-}
-
 int pabld_ota_check_busy(char *reason, size_t reason_sz)
 {
     if (__atomic_load_n(&g_mig_active, __ATOMIC_ACQUIRE) != 0) {
@@ -767,9 +715,8 @@ int pabld_ota_check_busy(char *reason, size_t reason_sz)
         if (reason && reason_sz) snprintf(reason, reason_sz, "daemon_busy");
         return 1;
     }
-    int dirty = check_dirty_gpt_holes_locked(reason, reason_sz);
     pthread_mutex_unlock(&g_mig_lock);
-    return dirty ? 1 : 0;
+    return 0;
 }
 
 int pabld_handle_pre_ota(int target_slot, char *err, size_t err_sz)
@@ -835,38 +782,7 @@ typedef struct {
     const char *boot_override;
     const char *recovery_override;
     const char *vbmeta_system_override;
-    int         prefer_target_hole_loops;
 } noavb_vbh_resolver_ctx_t;
-
-static uint32_t vbh_le32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static uint64_t vbh_le64(const uint8_t *p)
-{
-    return (uint64_t)vbh_le32(p) | ((uint64_t)vbh_le32(p + 4U) << 32);
-}
-
-static int pread_exact_local(int fd, void *buf, size_t len, uint64_t off)
-{
-    uint8_t *p = (uint8_t *)buf;
-    size_t done = 0;
-    while (done < len) {
-        ssize_t n = pread(fd, p + done, len - done, (off_t)(off + done));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (n == 0) {
-            errno = EIO;
-            return -1;
-        }
-        done += (size_t)n;
-    }
-    return 0;
-}
 
 static int try_extract_vbm_file(const char *path, int look_for_footer,
                                 uint8_t *out_vbm, size_t max_vbm, size_t *out_len,
@@ -884,202 +800,26 @@ static int try_extract_vbm_file(const char *path, int look_for_footer,
     return rc;
 }
 
-/* Dynamically scan unallocated GPT gaps (<= 256 LBAs) on LUN4 for a raw top-level AVB0 image
- * when vbmeta_a was removed from GPT and no explicit gpt_holes entry matched. */
-static int scan_lun4_gpt_gaps_for_vbmeta(uint8_t *out_vbm, size_t max_vbm, size_t *out_len,
-                                         uint64_t *out_lba, uint32_t *out_nlba,
-                                         char *out_src, size_t out_src_sz)
+static const char *renamed_alias_for_part(const char *full_name)
 {
-    char lun4_dev[PATH_MAX] = {0};
-    uint64_t lun4_sz = 0;
-    char lerr[128] = {0};
-    if (pabld_resolve_lun4_dev(NULL, 0, lun4_dev, sizeof(lun4_dev), &lun4_sz,
-                               lerr, sizeof(lerr)) != 0) {
-        return -1;
-    }
-    int fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-
-    uint8_t ghdr[92];
-    if (pread_exact_local(fd, ghdr, sizeof(ghdr), PABL_SECTOR_SIZE) != 0 ||
-        memcmp(ghdr, "EFI PART", 8) != 0) {
-        close(fd);
-        return -1;
-    }
-    uint64_t first_usable = vbh_le64(ghdr + 40U);
-    uint64_t last_usable  = vbh_le64(ghdr + 48U);
-    uint64_t ent_lba      = vbh_le64(ghdr + 72U);
-    uint32_t num_ent      = vbh_le32(ghdr + 80U);
-    uint32_t ent_sz       = vbh_le32(ghdr + 84U);
-    if (first_usable > last_usable || num_ent == 0U || num_ent > 1024U ||
-        ent_sz < 128U || ent_sz > 4096U) {
-        close(fd);
-        return -1;
-    }
-    size_t arr_bytes = (size_t)num_ent * (size_t)ent_sz;
-    uint8_t *ents = (uint8_t *)malloc(arr_bytes);
-    if (!ents) {
-        close(fd);
-        return -1;
-    }
-    if (pread_exact_local(fd, ents, arr_bytes, ent_lba * PABL_SECTOR_SIZE) != 0) {
-        free(ents);
-        close(fd);
-        return -1;
-    }
-
-    typedef struct { uint64_t first; uint64_t last; } lba_span_t;
-    lba_span_t *spans = (lba_span_t *)malloc(num_ent * sizeof(lba_span_t));
-    if (!spans) {
-        free(ents);
-        close(fd);
-        return -1;
-    }
-    size_t scnt = 0;
-    for (uint32_t i = 0; i < num_ent; i++) {
-        const uint8_t *e = ents + (size_t)i * ent_sz;
-        int zero_type = 1;
-        for (int k = 0; k < 16; k++) {
-            if (e[k] != 0) { zero_type = 0; break; }
-        }
-        if (zero_type) continue;
-        uint64_t fl = vbh_le64(e + 32U);
-        uint64_t ll = vbh_le64(e + 40U);
-        if (ll < fl) continue;
-        size_t pos = scnt;
-        while (pos > 0 && spans[pos - 1].first > fl) {
-            spans[pos] = spans[pos - 1];
-            pos--;
-        }
-        spans[pos].first = fl;
-        spans[pos].last = ll;
-        scnt++;
-    }
-    free(ents);
-
-    int found = -1;
-    uint64_t cursor = first_usable;
-    for (size_t i = 0; i <= scnt; i++) {
-        uint64_t gap_end = (i < scnt) ? (spans[i].first > 0 ? spans[i].first - 1ULL : 0ULL) : last_usable;
-        if (i < scnt && spans[i].first == 0ULL) {
-            if (spans[i].last + 1ULL > cursor) cursor = spans[i].last + 1ULL;
-            continue;
-        }
-        if (gap_end >= cursor) {
-            uint64_t gap_blks = gap_end - cursor + 1ULL;
-            if (gap_blks >= 1ULL && gap_blks <= 256ULL) {
-                uint64_t read_bytes = gap_blks * PABL_SECTOR_SIZE;
-                if (read_bytes > PABL_AVB_VBMETA_MAX_SIZE) read_bytes = PABL_AVB_VBMETA_MAX_SIZE;
-                if (read_bytes <= max_vbm &&
-                    (cursor * PABL_SECTOR_SIZE + read_bytes) <= lun4_sz &&
-                    pread_exact_local(fd, out_vbm, (size_t)read_bytes,
-                                      cursor * PABL_SECTOR_SIZE) == 0) {
-                    pabl_avb_vbmeta_hdr_t hdr;
-                    if (pabl_avb_parse_vbmeta_header(out_vbm, (size_t)read_bytes, &hdr, NULL, 0) == 0 &&
-                        hdr.pk_size > 0ULL &&
-                        pabl_avb_verify_vbmeta_hash(out_vbm, hdr.total_size, &hdr)) {
-                        *out_len = hdr.total_size;
-                        if (out_lba) *out_lba = cursor;
-                        if (out_nlba) *out_nlba = (uint32_t)gap_blks;
-                        if (out_src && out_src_sz) {
-                            snprintf(out_src, out_src_sz, "lun4-gap@%llu",
-                                     (unsigned long long)cursor);
-                        }
-                        found = 0;
-                        break;
-                    }
-                }
-            }
-        }
-        if (i < scnt && spans[i].last + 1ULL > cursor) {
-            cursor = spans[i].last + 1ULL;
-        }
-    }
-
-    free(spans);
-    close(fd);
-    return found;
+    if (strcmp(full_name, "vbmeta_a") == 0) return "xbmeta_a";
+    if (strcmp(full_name, "pvmfw_a") == 0) return "qvmfw_a";
+    if (strcmp(full_name, "pvmfw_b") == 0) return "qvmfw_b";
+    return NULL;
 }
 
-static int try_read_configured_hole_vbm(const char *full_name, int prefer_loop_backing,
-                                        uint8_t *out_vbm, size_t max_vbm, size_t *out_len,
-                                        uint64_t *out_lba, uint32_t *out_nlba,
-                                        char *out_src, size_t out_src_sz,
-                                        char *err, size_t err_sz)
+static int resolve_vbh_part_path(const noavb_vbh_resolver_ctx_t *r,
+                                 const char *name,
+                                 char *out_path, size_t out_sz)
 {
-    const pabld_config_t *cfg = pabld_cfg();
-    if (prefer_loop_backing) {
-        for (size_t i = 0; i < g_loop_count; i++) {
-            if (g_loops[i].is_hole && strcmp(g_loops[i].byname_name, full_name) == 0) {
-                if (try_extract_vbm_file(g_loops[i].backing_path, 0, out_vbm, max_vbm,
-                                         out_len, NULL, NULL, err, err_sz) == 0) {
-                    if (g_loops[i].hole_index < cfg->gpt_hole_count) {
-                        if (out_lba) *out_lba = cfg->gpt_holes[g_loops[i].hole_index].first_lba;
-                        if (out_nlba) *out_nlba = (uint32_t)cfg->gpt_holes[g_loops[i].hole_index].num_lbas;
-                    }
-                    if (out_src && out_src_sz) {
-                        snprintf(out_src, out_src_sz, "hole-loop:%s", full_name);
-                    }
-                    return 0;
-                }
-            }
-        }
+    if (r->part_dir && r->part_dir[0]) {
+        snprintf(out_path, out_sz, "%s/%s.img", r->part_dir, name);
+        if (access(out_path, R_OK) == 0) return 0;
+        snprintf(out_path, out_sz, "%s/%s", r->part_dir, name);
+        if (access(out_path, R_OK) == 0) return 0;
+        return -1;
     }
-
-    const pabl_gpt_hole_def_t *matched = NULL;
-    for (size_t i = 0; i < cfg->gpt_hole_count; i++) {
-        if (strcmp(cfg->gpt_holes[i].name, full_name) == 0) {
-            matched = &cfg->gpt_holes[i];
-            break;
-        }
-    }
-    if (matched) {
-        char lun4_dev[PATH_MAX] = {0};
-        uint64_t lun4_sz = 0;
-        if (pabld_resolve_lun4_dev(cfg->gpt_holes, cfg->gpt_hole_count,
-                                   lun4_dev, sizeof(lun4_dev), &lun4_sz, err, err_sz) == 0) {
-            uint64_t byte_off = matched->first_lba * PABL_SECTOR_SIZE;
-            uint64_t byte_len = matched->num_lbas * PABL_SECTOR_SIZE;
-            if (byte_len > PABL_AVB_VBMETA_MAX_SIZE) byte_len = PABL_AVB_VBMETA_MAX_SIZE;
-            if (byte_len > max_vbm) byte_len = max_vbm;
-            if (byte_off + byte_len <= lun4_sz) {
-                int fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
-                if (fd >= 0) {
-                    int ok = (pread_exact_local(fd, out_vbm, (size_t)byte_len, byte_off) == 0);
-                    close(fd);
-                    if (ok) {
-                        pabl_avb_vbmeta_hdr_t hdr;
-                        if (pabl_avb_parse_vbmeta_header(out_vbm, (size_t)byte_len, &hdr, err, err_sz) == 0) {
-                            *out_len = hdr.total_size;
-                            if (out_lba) *out_lba = matched->first_lba;
-                            if (out_nlba) *out_nlba = (uint32_t)matched->num_lbas;
-                            if (out_src && out_src_sz) {
-                                snprintf(out_src, out_src_sz, "lun4-hole:%s@%llu",
-                                         full_name, (unsigned long long)matched->first_lba);
-                            }
-                            return 0;
-                        }
-                    }
-                }
-            }
-        }
-        char hole_file[PATH_MAX];
-        snprintf(hole_file, sizeof(hole_file), "%s/hole_%s.img", PABL_WORK_DIR, full_name);
-        if (try_extract_vbm_file(hole_file, 0, out_vbm, max_vbm, out_len, NULL, NULL, err, err_sz) == 0) {
-            if (out_lba) *out_lba = matched->first_lba;
-            if (out_nlba) *out_nlba = (uint32_t)matched->num_lbas;
-            if (out_src && out_src_sz) snprintf(out_src, out_src_sz, "work-hole:%s", full_name);
-            return 0;
-        }
-    }
-
-    if (strncmp(full_name, "vbmeta", 6) == 0) {
-        if (scan_lun4_gpt_gaps_for_vbmeta(out_vbm, max_vbm, out_len,
-                                          out_lba, out_nlba, out_src, out_src_sz) == 0) {
-            return 0;
-        }
-    }
-    return -1;
+    return pabld_resolve_real_part_dev(name, out_path, out_sz);
 }
 
 static int noavb_vbh_slice_reader(void *vctx,
@@ -1133,22 +873,15 @@ static int noavb_vbh_slice_reader(void *vctx,
         return 0;
     }
 
-    /* 2. Physical partition (or --part-dir fixture directory) */
+    /* 2. Physical partition (including renamed xbmeta_a / qvmfw_a / qvmfw_b aliases) */
     char phys_path[PATH_MAX] = {0};
-    int have_phys = 0;
-    if (r->part_dir && r->part_dir[0]) {
-        snprintf(phys_path, sizeof(phys_path), "%s/%s.img", r->part_dir, full_name);
-        if (access(phys_path, R_OK) == 0) {
+    const char *resolved_label = full_name;
+    int have_phys = (resolve_vbh_part_path(r, full_name, phys_path, sizeof(phys_path)) == 0);
+    if (!have_phys) {
+        const char *alias = renamed_alias_for_part(full_name);
+        if (alias && resolve_vbh_part_path(r, alias, phys_path, sizeof(phys_path)) == 0) {
             have_phys = 1;
-        } else {
-            snprintf(phys_path, sizeof(phys_path), "%s/%s", r->part_dir, full_name);
-            if (access(phys_path, R_OK) == 0) {
-                have_phys = 1;
-            }
-        }
-    } else {
-        if (pabld_resolve_real_part_dev(full_name, phys_path, sizeof(phys_path)) == 0) {
-            have_phys = 1;
+            resolved_label = alias;
         }
     }
 
@@ -1170,24 +903,14 @@ static int noavb_vbh_slice_reader(void *vctx,
                 if (out_boot_hdr_spl) *out_boot_hdr_spl = phys_spl;
                 if (out_source && out_source_sz) {
                     snprintf(out_source, out_source_sz, "%s:%s",
-                             (r->part_dir && r->part_dir[0]) ? "file" : "part", full_name);
+                             (r->part_dir && r->part_dir[0]) ? "file" : "part", resolved_label);
                 }
                 return 0;
             }
         }
     }
 
-    /* 3. LUN4 GPT hole / dynamic LUN4 GPT gap (when physical GPT entry is absent, e.g. vbmeta_a) */
-    if (!phys_ok && (!r->part_dir || !r->part_dir[0])) {
-        if (try_read_configured_hole_vbm(full_name, r->prefer_target_hole_loops,
-                                         out_vbm, max_vbm, out_vbm_len,
-                                         out_hole_first_lba, out_hole_num_lbas,
-                                         out_source, out_source_sz, err, err_sz) == 0) {
-            return 0;
-        }
-    }
-
-    /* 4. Stock archive fallback (e.g. recovery replaced by TWRP, or custom/GKI boot) */
+    /* 3. Stock archive fallback (e.g. recovery replaced by TWRP, or custom/GKI boot) */
     const char *stock_root = (r->stock_root && r->stock_root[0]) ? r->stock_root : PABL_STOCK_DIR;
     if (r->target_slot <= 1U) {
         char spath[PATH_MAX];
@@ -1234,7 +957,7 @@ static int noavb_vbh_slice_reader(void *vctx,
 
     if (err && err_sz && !err[0]) {
         snprintf(err, err_sz, "%s",
-                 phys_err[0] ? phys_err : "partition not found in GPT, LUN4 holes, or stock archive");
+                 phys_err[0] ? phys_err : "partition not found in GPT or stock archive");
     }
     return -1;
 }
@@ -1359,7 +1082,6 @@ static void capture_noavb_vbh_for_migration(int target_slot, const char *stage_b
     memset(&rctx, 0, sizeof(rctx));
     rctx.target_slot = (unsigned)target_slot;
     rctx.boot_override = stage_boot;
-    rctx.prefer_target_hole_loops = 1;
 
     pabl_noavb_vbh_detail_t detail;
     if (pabl_noavb_vbh_compute_slot((unsigned)target_slot, now, 1 /* strict OEM chain auth */,
@@ -1897,101 +1619,10 @@ int pabld_handle_migrate(int target_slot, char *err, size_t err_sz)
         close(pfd);
     }
 
-    /* 3. Flush modified GPT holes to validated LUN4 whole-disk (if configured) */
-    if (cfg->gpt_hole_count > 0) {
-        char lun4_dev[PATH_MAX] = {0};
-        uint64_t lun4_sz = 0;
-        if (pabld_resolve_lun4_dev(cfg->gpt_holes, cfg->gpt_hole_count,
-                                   lun4_dev, sizeof(lun4_dev), &lun4_sz,
-                                   err, err_sz) != 0) {
-            free(front_buf);
-            goto fail;
-        }
-        pthread_mutex_lock(&g_ota_status_lock);
-        char initial_lun4[PATH_MAX];
-        snprintf(initial_lun4, sizeof(initial_lun4), "%s", g_lun4_dev);
-        pthread_mutex_unlock(&g_ota_status_lock);
-        if (initial_lun4[0] != '\0' && strcmp(initial_lun4, "none") != 0 &&
-            strcmp(lun4_dev, initial_lun4) != 0) {
-            free(front_buf);
-            snprintf(err, err_sz, "LUN4 device changed unexpectedly (%s -> %s)",
-                     initial_lun4, lun4_dev);
-            goto fail;
-        }
-
-        int sde_had_fro = 0, sde_old_fro = 0, sde_old_blkro = 0;
-        pabld_prepare_block_rw(lun4_dev, &sde_had_fro, &sde_old_fro, &sde_old_blkro);
-        int sde_fd = open(lun4_dev, O_RDWR | O_CLOEXEC);
-        if (sde_fd < 0) {
-            pabld_restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
-            free(front_buf);
-            snprintf(err, err_sz, "open %s rw failed: %s", lun4_dev, strerror(errno));
-            goto fail;
-        }
-        for (size_t i = 0; i < g_loop_count; i++) {
-            shadow_loop_t *sl = &g_loops[i];
-            if (!sl->is_hole) continue;
-            if (sl->hole_index >= cfg->gpt_hole_count) continue;
-            const pabl_gpt_hole_def_t *h = &cfg->gpt_holes[sl->hole_index];
-            uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
-
-            int lfd = open(sl->loop_dev, O_RDONLY | O_CLOEXEC);
-            if (lfd >= 0) {
-                (void)ioctl(lfd, BLKFLSBUF, 0);
-                close(lfd);
-            }
-            int bfd = open(sl->backing_path, O_RDONLY | O_CLOEXEC);
-            if (bfd < 0) {
-                close(sde_fd);
-                pabld_restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
-                free(front_buf);
-                snprintf(err, err_sz, "open hole backing %s failed", sl->backing_path);
-                goto fail;
-            }
-            uint8_t cur_sha[32];
-            if (pabl_sha256_fd(bfd, 0, byte_len, cur_sha) != 0) {
-                close(bfd);
-                close(sde_fd);
-                pabld_restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
-                free(front_buf);
-                snprintf(err, err_sz, "hash hole %s failed", h->name);
-                goto fail;
-            }
-            if (memcmp(cur_sha, sl->init_sha256, 32) != 0) {
-                if (pabld_copy_fd_region(bfd, 0, sde_fd, h->first_lba * PABL_SECTOR_SIZE, byte_len) != 0 ||
-                    fsync(sde_fd) != 0) {
-                    close(bfd);
-                    close(sde_fd);
-                    pabld_restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
-                    free(front_buf);
-                    snprintf(err, err_sz, "flush hole %s -> %s LBA %llu failed",
-                             h->name, lun4_dev, (unsigned long long)h->first_lba);
-                    goto fail;
-                }
-                (void)ioctl(sde_fd, BLKFLSBUF, 0);
-                uint8_t rb_sha[32];
-                if (pabl_sha256_fd(sde_fd, h->first_lba * PABL_SECTOR_SIZE, byte_len, rb_sha) != 0 ||
-                    memcmp(rb_sha, cur_sha, 32) != 0) {
-                    close(bfd);
-                    close(sde_fd);
-                    pabld_restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
-                    free(front_buf);
-                    snprintf(err, err_sz, "readback verify failed on GPT hole %s", h->name);
-                    goto fail;
-                }
-                memcpy(sl->init_sha256, cur_sha, 32);
-                pabld_log_msg("INFO", "Flushed & verified modified GPT hole %s -> %s LBA %llu",
-                              h->name, lun4_dev, (unsigned long long)h->first_lba);
-            }
-            close(bfd);
-        }
-        close(sde_fd);
-        pabld_restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
-    } else {
-        pabld_log_msg("INFO", "No GPT holes configured; skipping LUN4 hole flush");
-    }
-
-    /* 4. Archive pure stock target pinned partitions (abl, xbl) before overwriting */
+    /* 3. Archive pure stock target pinned partitions (abl, xbl) before overwriting.
+     * Note: renamed NO_AVB partitions (xbmeta_a / qvmfw_a / qvmfw_b) are mapped
+     * directly in update_engine's private by-name namespace, so no raw LUN4 LBA
+     * writeback is needed here. */
     for (size_t i = 0; i < cfg->pinned_count; i++) {
         char bak_path[PATH_MAX];
         snprintf(bak_path, sizeof(bak_path), "%s/%s/%s.img",

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "common.h"
 #include "event_bus.h"
+#include "gpt_migrate.h"
 #include "pabld_baseline.h"
 #include "pabld_config.h"
 #include "pabld_daemon.h"
@@ -17,7 +18,7 @@ static void print_usage(const char *prog)
 {
     fprintf(stderr,
             "Usage: %s <daemon [--force-reinject] [--ue-service <svc>]|status|reload|"
-            "cleanup-preinit-mounts|notify-boot-completed|ota-check ...|stop-daemon ...|wait-ready ...|"
+            "cleanup-preinit-mounts|notify-boot-completed|migrate-gpt [--dry-run|--apply] ...|ota-check ...|stop-daemon ...|wait-ready ...|"
             "capture-pinned [--force]|capture-vbh --slot active|a|b --vbmeta <img> --boot <img> [--recovery <img>] [--vbmeta-system <img>]|"
             "compute-vbh [--slot active|a|b|ab] [--json]|sync-vbh [--slot active|a|b|ab] [--force] [--json]|"
             "update-prop|clear-error|verify-boot <path>|"
@@ -47,6 +48,7 @@ int main(int argc, char **argv)
     if (strcmp(sub, "reload") == 0) return pabld_cmd_reload();
     if (strcmp(sub, "cleanup-preinit-mounts") == 0) return pabld_cleanup_preinit_fstab_mounts();
     if (strcmp(sub, "notify-boot-completed") == 0) return pabld_cmd_notify_boot_completed(argc, argv);
+    if (strcmp(sub, "migrate-gpt") == 0) return pabld_cmd_migrate_gpt(argc, argv);
     if (strcmp(sub, "ota-check") == 0) return pabld_cmd_ota_check(argc, argv);
     if (strcmp(sub, "stop-daemon") == 0) return pabld_cmd_stop_daemon(argc, argv);
     if (strcmp(sub, "wait-ready") == 0) return pabld_cmd_wait_ready(argc, argv);

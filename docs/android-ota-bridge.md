@@ -4,23 +4,18 @@
 
 本文档说明如何在保留 NO_AVB 分区布局、PABL-FB 引导程序及可用 `abl` / `xbl` 启动链部件的前提下，使联想官方增量与全量 A/B OTA 在 Android 15/17（ZUXOS）上正常完成块级 diff 与写入，并在切槽生效前自动完成 PABL-FB 无损迁移与启动链回填。由于 PABL-FB 已将 KeyMint OEM RoT 与 FRS 上下文与原厂 `AVB2` 完全对齐，即便某次 OTA 意外覆盖或清除了 PABL-FB，在同系统版本/补丁级别的目标槽位还原原厂引导镜像与 GPT4 后仍可正常解密 `/data` 而不丢失用户数据；本桥接模块主要承担 OTA 流程留存与免手动回刷的增强职责，而非数据存亡的单一风险点。
 
-## 背景与可配置 LUN4 洞分区表（默认仅针对已建档三洞机型启用）
+## 背景与零空洞更名 LUN4 分区布局（零配置自动别名映射）
 
-早期 TB522FU 方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，TB522FU 原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见仓库预置的 `partition_table/Both_GPT_main4_A.bin`、`partition_table/Both_GPT_main4_B.bin`，或使用 `scripts/gpt_tool.py` 基于本机原厂备份现场生成）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
+早期方案通过在 LUN4 GPT 中直接删除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b` 进入 `NO_AVB`，并在用户态维护整盘空洞 loop 影子设备与硬编码 LBA 表。由于高通原厂 ABL 的 `PatchGpt()` 与 `UpdatePartitionAttributes()` 遇到中间全零空洞会产生截断或槽位属性索引漂移缺陷，且每个新机型都需要维护 LBA 预设，当前架构已全面重构为零空洞更名布局：
 
-- OTA 全程无需改写磁盘上的 LUN4 GPT 分区表，消除改表掉电变砖风险。
-- 当新槽启动失败时，XBL / ABL 可直接按原生 A/B 重试机制自动回滚至旧槽，不会因旧槽残留 `pvmfw` 导致回滚死锁。
-
-从多设备重构后，上述三洞参数不再无条件全局硬编码，而是由 `/data/adb/pabl_ota/config.conf` 中的 `device_id` 与 `gpt_holes`（默认 `auto`）控制：
-
-- 当 `gpt_holes=auto` 时，`pabld` 会按内置预设为已建档的三洞 NO_AVB 机型自动启用对应 LUN4 影子洞：
-  - `tb522`（`mojito` / `TB522FU` / `lenovo-tb522`）：`vbmeta_a`（LBA `137946..137961`）、`pvmfw_a`（LBA `217754..218009`）、`pvmfw_b`（LBA `428308..428563`）。
-  - `haotian`（`Xiaomi 15 Pro` / `haotian` / `2410DPN6CC` / `xiaomi-haotian`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
-  - `dada`（`Xiaomi 15` / `dada` / `24129PN74C` / `24129PN74G` / `24129PN74I` / `xiaomi-dada`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
-  - `warsaw`（`Redmi K90 Ultra` / `warsaw` / `M332BF` / `xiaomi-warsaw`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
-  - 其他未建档机型在 `gpt_holes=auto` 下自动设为空洞表（`gpt_holes=0`），跳过 LUN4 整盘校验与洞 loop 创建。
-- 也支持显式指定 `gpt_holes=tb522`、`gpt_holes=haotian`、`gpt_holes=dada`、`gpt_holes=warsaw`、自定义 `gpt_holes=name:first_lba:num_lbas[:selinux_ctx],...` 或 `gpt_holes=none`；语法校验失败时守护进程保持 fail-closed，禁止放行 `MIGRATE`。
-- 平台 `by-name` 路径亦不再假定 `1d84000.ufshc`，而是运行时优先解析 `/dev/block/bootdevice/by-name` 及 `/dev/block/platform/soc/*.ufshc/by-name`。
+- 将 `vbmeta_a` 更名为 `xbmeta_a`（并将 `TypeGUID` 设为非活动态 `INACTIVE_TYPE_GUID`，保留原始 `UniquePartitionGUID` 与 LBA）；对于存在 `pvmfw` 的设备，将 `pvmfw_a`、`pvmfw_b` 分别更名为 `qvmfw_a`、`qvmfw_b`（保留 `vbmeta_b` 与其余全部表项连续无空洞）。
+- 原厂 ABL 找不到 `vbmeta_a` / `pvmfw_<active>` 从而正常进入 `NO_AVB`，同时连续无空洞的表项索引使原厂 Fastboot（`fastboot flash partition:4`）与原生 A/B 切槽/重试完全安全。
+- `pabld` 启动后自动探测 `/dev/block/by-name`（及动态解析的 `/dev/block/bootdevice/by-name`、`/dev/block/platform/soc/*.ufshc/by-name`）中的 `xbmeta_a`、`qvmfw_a`、`qvmfw_b`，不再需要任何按机型硬编码的 LBA 表或 `gpt_holes` 配置（旧版 `config.conf` 中的 `gpt_holes=` 会被静默忽略，并在自动迁移时清理）。
+- 在 `update_engine` 私有命名空间内，守护进程将真实物理块设备 `xbmeta_a`、`qvmfw_a`、`qvmfw_b` 动态继承原厂 `vbmeta_b` 的 SELinux 安全上下文（回退 `u:object_r:vendor_ab_block_device:s0`），并在私有 `by-name` `tmpfs` 中直接符号链接为 `vbmeta_a -> /dev/block/...`、`pvmfw_a -> /dev/block/...`、`pvmfw_b -> /dev/block/...`，让 `update_engine` 零拷贝读写原厂物理分区，无需任何影子 loop 文件或切槽前的裸盘 LBA 回写。
+- 面向旧版打洞布局用户的自动无损迁移：
+  - 模块升级触发冷安装（`archVer=3`），`customize.sh` 自动备份原主/备 GPT 至 `/data/adb/pabl_ota/backups/` 并执行 `pabld migrate-gpt --apply` 原地补回 `xbmeta_a`（及可选 `qvmfw_a`/`qvmfw_b`），重启后立即生效。
+  - 迁移匹配基于纯 GPT A/B 拓扑对称性（无需 AVB Footer 或原厂签名，兼容第三方 ROM、自签镜像与全零空洞），按 `StartingLBA` 排序消除中段全零空洞并经先备后主两阶段写盘 + `fsync` + `BLKFLSBUF` 回读校验。
+  - 若设备仍停留在未迁移的旧版打洞布局，守护进程在开机完成（`BOOT_COMPLETED`）时会自动发送系统通知提醒用户执行 `pabld migrate-gpt --apply` 或 `fastboot oem migrate-gpt`，并在 OTA 切槽路径上保持 fail-closed 拦截。
 - 若设备无需钉住无校验启动链分区，支持配置 `pinned_partitions=none`，此时跳过 `pinned/` 与 `stock/slot_*/abl,xbl` 的基线检查及写回。
 
 ## 系统侧架构与零残留瞬态注入机制
@@ -35,8 +30,8 @@
 ### 1. 免元模块瞬态注入、私有命名空间与影子块设备
 
 1. 在 `post-fs-data.sh` 阶段，脚本首先调用 `pabld cleanup-preinit-mounts` 清理二阶段 `mount_all` 完成后不再需要的 `/vendor/etc/fstab.qcom`（及 `fstab.default`）预初始化回环绑定挂载并回收 `loop29` 节点（守护进程启动与 `hotinstall.sh` 亦会幂等执行），使 `zygote` 及后续应用命名空间的 `/proc/self/mountinfo` 恢复纯净原厂状态；随后创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabld` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。影子回环后备文件在绑定 `LOOP_SET_FD` 前自动标记为 AOSP 原厂 `u:object_r:media_rw_data_file:s0`，直接复用原厂内核 `kworker` 读写权限，`sepolicy.rule` 仅保留 `update_engine` 私有命名空间通信与 `tmpfs` 关联最小规则（零自定义类型、零 `kernel`/`vold`/`init`/`adb_data_file` 规则）。
-2. `pabld` 启动后准备本地影子设备（基于 `/dev/loop-control`，4096 字节块大小、匹配原厂 SELinux 标签）：
-   - GPT 洞可读写 loop 设备（仅在 `gpt_holes > 0` 时启用，例如 TB522 的 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：通过活动槽锚点分区（`vbmeta_b`、`boot_a`、`boot_b`、`abl_a`、`abl_b`）在 sysfs 中动态解析共同所属的 LUN4 整盘块设备，并在校验 GPT 头、可用 LBA 范围与配置的洞不与现有分区重叠后，从对应物理 LBA 预读内容做初始种子并记录初始 SHA-256；其余未配置洞表的机型自动跳过此步。
+2. `pabld` 启动后准备私有命名空间别名映射与只读影子设备（基于 `/dev/loop-control`，4096 字节块大小、匹配原厂 SELinux 标签）：
+   - 零空洞更名分区直接别名映射：检测运行时 GPT 布局（`renamed` / `stock` / `legacy-hole`）。当存在 `xbmeta_a`、`qvmfw_a`、`qvmfw_b` 时，直接将对应物理块设备节点的 `security.selinux` 扩展属性对齐为真实 `vbmeta_b` 的安全上下文（回退 `u:object_r:vendor_ab_block_device:s0`），并在 `update_engine` 私有 `by-name` `tmpfs` 中映射为 `vbmeta_a`、`pvmfw_a`、`pvmfw_b` 符号链接（无额外 loop 设备或裸盘回写）。若检测到未迁移的旧版打洞布局（`legacy-hole`），守护进程保持 fail-closed 并在 `BOOT_COMPLETED` 时发送系统通知提示迁移。
    - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；当配置了 `pinned_partitions`（默认 `abl,xbl`，可自选加入 `recovery` 等 A/B 分区）时，逐分区独立校验对应基线并仅对通过校验的分区挂出只读影子（自动继承物理分区 SELinux 上下文，导入或回填小于分区尺寸的第三方镜像时自动补零对齐）；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，同步挂出 `init_boot_<active>` 只读影子（缺失且启用 `ksud_restore_init_boot=1` 时自动通过 `ksud boot-restore` 无损导出至影子文件而不触碰物理分区），避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
 3. 零冲突关机卸载与 `pabl` 重启拦截：由于 Android 15/17 的 `init` 在 `PropertySet()` 中跳过将 `sys.powerctl` 写入 `/dev/__properties__`、`__system_property_wait()` 无法感知 `sys.powerctl` 变更，`pabld` 同时启动 `/dev/kmsg` 监听线程（实时解析 `init: Received sys.powerctl='...' from pid: ...` 内核日志）与属性监听线程（`__system_property_wait()` 监听 `sys.shutdown.requested` 与 `init.svc.vold` 由 `running` 离开至 `stopping`/`stopped`）；当检测到 `sys.powerctl` 匹配 `reboot,pabl`（可选逗号附带子原因）或 `sys.shutdown.requested` 匹配 `1pabl`（即 `adb reboot pabl`、`adb shell reboot pabl`、`adb shell svc power reboot pabl` 等）时，在校验当前活动槽位包含有效 PABL-FB 后不触碰 `/data`、立即向 `misc+0x1000` 写入一次性 PABL-FB 停留标志（`OneShotAction = 1`）并输出 `<3>` 优先级日志至 `/dev/kmsg`；随后在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、确保全局 `/system/bin/update_engine` 无任何残留挂载、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
 4. 零残留瞬态热切与私有命名空间接管：独立线程按 `update_engine` -> `update_engine_resident` -> `update_engine_lazy` 顺序探测系统实际注册的服务名（兼容 HyperOS 4 等机型的懒加载 / 常驻双服务模式），等待服务就绪或 `sys.boot_completed=1` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop <svc>` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start <svc>`（`sepolicy.rule` 同时放行 `su` 与 `ksu` 守护进程域的 Unix socket 连接）。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabld` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与动态探测到的平台 `*.ufshc/by-name`（如 `/dev/block/bootdevice/by-name` 目标目录）指向影子 loop（其余目标分区全部直通真实物理分区）。对于使用 `LazyServiceRegistrar` 的 `update_engine_lazy` 服务，`libpabl_ue_hook.so` 会在初次获取单例时自动调用 `LazyServiceRegistrar::forcePersist(true)` 防止无客户端时自动退出导致失去钩子或与系统更新触发产生竞态。`PREPARE_NS` 返回或超时后，`pabld` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
@@ -49,10 +44,10 @@ OTA 开始解析 manifest、读写分区之前，`libpabl_ue_hook.so` 会同步�
 `update_engine` 完成全部目标分区写入与 SHA-256 校验后，在发布“已更新，需要重启”状态前会调用 AIDL 接口 `BpBootControl::setActiveBootSlot(target_slot)`。`libpabl_ue_hook.so` 同步拦截该调用并向 `pabld` 发起 `MIGRATE <target_slot>`：
 
 1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性，并调度 `ota_pre_migrate` 同步门禁插件（由内置 `ksud_init_boot` 插件执行 `ksud` 路径与 KMI 预检）。
-2. 检查 3 个 GPT 洞的实时内容；若内容被本次 OTA 修改，则重新按锚点分区解析并校验 LUN4 整盘设备（且要求与启动时一致）后写回对应 LBA 并回读校验 SHA-256。
+2. 核验当前运行时 GPT 布局非旧版打洞状态（零空洞更名布局下 `update_engine` 已在 OTA 阶段通过别名直连完成 `xbmeta_a`/`qvmfw_a`/`qvmfw_b` 的块级写入与校验，无需切槽前裸盘回写）。
 3. 从新写入的目标分区原子备份纯净原厂 `abl_<target>`、`xbl_<target>` 到 `/data/adb/pabl_ota/stock/slot_<target>/`（连同 `.sha256`），供下一次增量 OTA diff 使用。
 4. 将新槽原厂 `boot_<target>` 暂存后校验其 1032 字节 OEM AVB 公钥与当前活动槽一致（防止不同签名密钥导致 `/data` FBE 解密失败），连同当前活动槽（或 `pinned/pabl_fb.img`）的 PABL-FB 前端封装为无损 `TrailingBoot` 格式写回 `boot_<target>`，并完成 CRC32 与重建 SHA-256 双重回读验证。
-   - 在暂存原厂 `boot_<target>` 之后、开始覆写该槽启动分区之前，`pabld` 会严格遵循 AOSP `libavb`（`avb_slot_verify.c`）规范遍历顶层 `vbmeta` 及全部链式分区（支持 `AVBf` Footer、`PABT` `TrailingBoot`、偏移 `0` `vbmeta*`、`DO_NOT_USE_AB`、SHA-256/SHA-512 及 `BLKGETSIZE64` 块设备读取，并在物理分区已被 TWRP 等替换时自动回退至 `stock/slot_<target>/` 基线），将双槽 `PABL_NO_AVB_VBH_STORE`（魔数 `"PVH2"`，含 `VbhSha256`、`CmdlineDigest`、`RootDigest`、LUN4 空洞 LBA 提示、`OsVersion` / `SecurityPatch` 与切片明细，附 CRC32 并兼容旧版 `"PVH1"`）更新写入 `misc+0x3000` 并镜像到 `/data/adb/pabl_ota/work/noavb_vbh.bin`；若单槽捕获失败仅清理该目标槽记录而不破坏另一槽位的有效记录。此外开机阶段（`service.sh` / `hotinstall.sh`）与 `init-baseline` 完成后也会自动运行 `pabld sync-vbh` 同步双槽记录；手动刷机或诊断可使用 `pabld compute-vbh`、`pabld sync-vbh` 与 `pabld capture-vbh`。详见 [NO_AVB 标准 AOSP libavb VBH 说明](android-no-avb-boot.md#标准-aosp-libavb-整链-verifiedboothash-计算与双槽-misc0x3000-协调)。
+   - 在暂存原厂 `boot_<target>` 之后、开始覆写该槽启动分区之前，`pabld` 会严格遵循 AOSP `libavb`（`avb_slot_verify.c`）规范遍历顶层 `vbmeta`（槽位 `_a` 自动识别 `xbmeta_a`）及全部链式分区（支持 `AVBf` Footer、`PABT` `TrailingBoot`、偏移 `0` `vbmeta*`、`qvmfw_*` 回退、`DO_NOT_USE_AB`、SHA-256/SHA-512 及 `BLKGETSIZE64` 块设备读取，并在物理分区已被 TWRP 等替换时自动回退至 `stock/slot_<target>/` 基线），将双槽 `PABL_NO_AVB_VBH_STORE`（魔数 `"PVH2"`，含 `VbhSha256`、`CmdlineDigest`、`RootDigest`、`OsVersion` / `SecurityPatch` 与切片明细，附 CRC32 并兼容旧版 `"PVH1"`）更新写入 `misc+0x3000` 并镜像到 `/data/adb/pabl_ota/work/noavb_vbh.bin`；若单槽捕获失败仅清理该目标槽记录而不破坏另一槽位的有效记录。此外开机阶段（`service.sh` / `hotinstall.sh`）与 `init-baseline` 完成后也会自动运行 `pabld sync-vbh` 同步双槽记录；手动刷机或诊断可使用 `pabld compute-vbh`、`pabld sync-vbh` 与 `pabld capture-vbh`。详见 [NO_AVB 标准 AOSP libavb VBH 说明](android-no-avb-boot.md#标准-aosp-libavb-整链-verifiedboothash-计算与双槽-misc0x3000-协调)。
 5. 动态解析 `readlink -f /dev/block/by-name/<part>_<target>`（自动清理并恢复 `force_ro` 与 `BLKROSET` 只读标志），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的镜像（如 `abl.img`、`xbl.img` 以及用户自选的 `recovery.img`，小于分区尺寸时末尾补零并校验全盘写回），写后回读校验 SHA-256。
 6. 调度 `ota_post_migrate` 同步门禁插件：内置 `ksud_init_boot` 插件先备份目标槽原厂 `init_boot_<target>` 至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`，再通过 `pabld block-exec-rw` 在受保护的可写窗口中执行 `ksud boot-patch --ota --kmi <kmi> --flash`；其余下游或用户插件（如 `dtbo` 动态修补插件）按优先级顺序依次执行，任一 `fail_closed` 插件报错即中止切槽并触发 `ota_migrate_failed` 供前置插件回滚。
 7. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`，并在原厂切槽成功后异步发送 `POST_SWITCH` 触发 `ota_slot_switched`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
@@ -99,8 +94,8 @@ bash android_ota/build_module.sh
 
 构建产物输出至 `android_ota/output/pabl_ota_bridge.zip`，可通过 KernelSU 管理器直接刷入。安装阶段采用两层判定：
 
-- OTA 忙碌门禁（拒绝一切安装）：`customize.sh` 在创建目录或运行 `capture-pinned` 前首先调用 `pabld ota-check`，当检测到正在执行 `MIGRATE`、本次开机已完成 OTA 等待重启（`/data/misc/update_engine/prefs/update-completed-on-boot-id` 等于 `/proc/sys/kernel/random/boot_id`）、存在未刷回的脏 GPT 洞，或 `update_engine` 正打开 `/dev/block/*` 设备 / 存在活跃子进程时，直接通过 `abort` 拒绝安装（不依赖可能跨重启残留的断点文件，避免 OTA 失败或取消后锁死升级）。
-- 条件热安装（免重启生效）：模块使用递增整数 `archVer`（位于 `module.prop` 与运行态 `/dev/pabl_ota/arch_ver`）标记架构兼容性。当管理器支持热安装（`KSU_HAS_HOT_INSTALL=true`）、非首次安装且模块未处于禁用/待卸载/待更新状态、当前开机 `/dev/pabl_ota/pabld.sock` 活跃、`archVer` 在运行态/已安装版/新包三者完全一致，且 `sepolicy.rule` 与已安装版本字节一致时，`customize.sh` 会请求 KernelSU 热安装并执行 `hotinstall.sh`：先停止旧 `pabld`（`stop-daemon`）并停止当前 `update_engine*` 服务以卸载旧私有 OverlayFS 与 `by-name` tmpfs，再原子替换 `/dev/pabl_ota/` 下的二进制与 `arch_ver`，后台拉起新 `pabld daemon --force-reinject` 并等待 `wait-ready --require-hook` 就绪后补跑 `update-prop` 与 `sync-rtc-anchor`；其余情况（首次安装、`archVer` 变更、`sepolicy.rule` 变更或管理器不支持热安装）自动回退为冷安装重启生效。
+- OTA 忙碌门禁与自动 GPT 迁移：`customize.sh` 在创建目录或运行 `capture-pinned` 前首先调用 `pabld ota-check`，当检测到正在执行 `MIGRATE`、本次开机已完成 OTA 等待重启（`/data/misc/update_engine/prefs/update-completed-on-boot-id` 等于 `/proc/sys/kernel/random/boot_id`），或 `update_engine` 正打开 `/dev/block/*` 设备 / 存在活跃子进程时，直接通过 `abort` 拒绝安装；随后自动调用 `pabld migrate-gpt --apply --backup-dir /data/adb/pabl_ota/backups`，若检测到旧版打洞 LUN4 GPT 则先备份原主/备 GPT 再原地迁移至零空洞更名布局，并强制走冷安装重启以刷新内核分区表。
+- 条件热安装（免重启生效）：模块使用递增整数 `archVer`（位于 `module.prop` 与运行态 `/dev/pabl_ota/arch_ver`，零空洞架构版本为 `archVer=3`）标记架构兼容性。当未触发 GPT 迁移、管理器支持热安装（`KSU_HAS_HOT_INSTALL=true`）、非首次安装且模块未处于禁用/待卸载/待更新状态、当前开机 `/dev/pabl_ota/pabld.sock` 活跃、`archVer` 在运行态/已安装版/新包三者完全一致，且 `sepolicy.rule` 与已安装版本字节一致时，`customize.sh` 会请求 KernelSU 热安装并执行 `hotinstall.sh`：先停止旧 `pabld`（`stop-daemon`）并停止当前 `update_engine*` 服务以卸载旧私有 OverlayFS 与 `by-name` tmpfs，再原子替换 `/dev/pabl_ota/` 下的二进制与 `arch_ver`，后台拉起新 `pabld daemon --force-reinject` 并等待 `wait-ready --require-hook` 就绪后补跑 `update-prop` 与 `sync-rtc-anchor`；其余情况（首次安装、执行了 GPT 迁移、`archVer` 变更、`sepolicy.rule` 变更或管理器不支持热安装）自动回退为冷安装重启生效。
 
 ### 2. Day-0 部署顺序与基线管理
 
@@ -138,7 +133,7 @@ bash android_ota/build_module.sh
 - 启动与守护进程日志：`/data/adb/pabl_ota/logs/pabld.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`、`/data/adb/pabl_ota/logs/ksud_restore.log`
 - OTA 动态双槽 VBH 记录：`/data/adb/pabl_ota/work/noavb_vbh.bin`（与 `misc+0x3000` 的 `"PVH2"` 双槽记录一致；`pabld status` 会实时比对 `misc+0x3000` 与当前运行态 `ro.boot.vbmeta.{digest,size}` 及 `ro.boot.veritymode`）
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
-- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_restore_init_boot`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`、`device_id` 与 `gpt_holes`）
+- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_restore_init_boot`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url` 与 `device_id`）
 
 ## 模块自更新、极简 WebUI 与 `misc+0x2000` 更新联动
 
@@ -146,7 +141,7 @@ bash android_ota/build_module.sh
 
 - 统一多设备清单 `update.json`（`schemaVersion: 2`）：仓库根目录 `update.json` 保留 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）及向后兼容的顶层 `pabl_fb` 对象，同时支持 `"devices"` 映射表（按 `<soc>/<device>` 键名存放各机型 `version`、`versionCode`、`imgUrl`、`sha256`、`changelog` 与 `"aliases"` 别名列表）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）；`scripts/generate_update_json.py` 支持 `--device-spec` 与可重复 `--device-entry` 生成多设备清单。
 - WebUI 功能（KernelSU 管理器内打开）：
-  - 设备识别与防跨机型误刷：启动时通过单次 `pabld webui-init --json` 合并获取状态与策略配置（减少 `ksu.exec()` 串行排队，并对 mtime 有效的 `.sha256` 侧车缓存免重算；若旧版守护进程尚未支持则自动回退至分步读取），从 `effective_device`、`device_model` 与 `gpt_hole_count` 识别机型；当远端 `update.json` 携带 `"devices"` 映射时，WebUI 按设备标识与 `aliases` 精确匹配对应机型条目，若无匹配项则主动拦截在线刷入按钮并提示不匹配。
+  - 设备识别与防跨机型误刷：启动时通过单次 `pabld webui-init --json` 合并获取状态与策略配置（减少 `ksu.exec()` 串行排队，并对 mtime 有效的 `.sha256` 侧车缓存免重算；若旧版守护进程尚未支持则自动回退至分步读取），从 `effective_device` 与 `device_model` 识别机型；当远端 `update.json` 携带 `"devices"` 映射时，WebUI 按设备标识与 `aliases` 精确匹配对应机型条目，若无匹配项则主动拦截在线刷入按钮并提示不匹配。
   - 支持多语言国际化与实时语言切换：由 `webroot/i18n.js` 按需加载拆分在 `webroot/locales/` 下的独立语言包（`en.js`、`zh-CN.js`），启动时按 `?lang=`、已保存偏好与浏览器语言自动选择默认语言，并支持通过页面右上角语言选择器实时切换及 `localStorage` 持久化。
   - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（优先读取 `misc+0x2200` 处的 `'PABV'` 运行版本戳，同时向后兼容旧版固件的 `ro.boot.pabl_fb.*` / `/proc/bootconfig` / `/proc/cmdline`）、当前 `Primary Boot OS`（`misc+0x1000`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
   - 提供一键 `Reboot to PABL-FB` 按钮（当活动槽位宿主有效 PABL-FB 时可用）：向 `misc+0x1000` 写入一次性停留菜单标志（`OneShotAction = 1`），保留用户原有的 `Primary Boot OS`、屏幕日志与早期内核日志设置不变，并立即重启进入 PABL-FB 菜单。
@@ -183,6 +178,7 @@ bash android_ota/build_module.sh
   - `pabld sync-vbh [--slot active|a|b|ab] [--config-file <path>] [--misc-file <path>] [--part-dir <dir>] [--stock-dir <dir>] [--lun4-dev <path>]`：计算双槽或指定槽位的标准 AOSP `libavb` 整链 VBH 并原子更新 `misc+0x3000` 的 `"PVH2"` 双槽记录及 `/data/adb/pabl_ota/work/noavb_vbh.bin` 镜像。
   - `pabld capture-vbh [--slot active|a|b] --vbmeta <path> --boot <path> [--recovery <path>] [--vbmeta-system <path>] [--part <name>=<path>] [--misc-file <path>] [--config-file <path>]`：使用显式给定的未修改原厂镜像文件（未显式指定的其余链式分区自动回退读取目标槽或 `stock/` 基线）计算并更新指定槽位的 `"PVH2"` 记录。
   - `pabld sync-rtc-anchor [--force] [--misc-file <path>]`：读取当前硬件 RTC 原始计数（`/sys/class/rtc/rtc0/since_epoch` 或 `/dev/rtc0`）、系统 UTC 时间与本地时区偏移，将其写入 `misc+0x2100`（`PABL_RTC_ANCHOR`，与 `+0x2000` 更新提示互不干扰）。该操作会在 `service.sh` 检测到 `sys.boot_completed=1` 以及 `pabld` 收到关机/重启触发退出前自动执行；当未传 `--force` 且已有有效锚点的推算偏差不超过 60 秒且时区未变时自动跳过写入，以减少对 `misc` 闪存的无效擦写。
+  - `pabld migrate-gpt [--dry-run|--apply] [--disk <path>] [--backup-dir <dir>] [--no-backup] [--json]`：检测 LUN4 GPT 布局并将旧版删分区打洞布局原地迁移为零空洞更名布局（`xbmeta_a` 及可选 `qvmfw_a`/`qvmfw_b`）。默认 `--dry-run` 仅预演不写盘；`--apply` 自动先备份主/备 GPT 至 `--backup-dir`（默认 `/data/adb/pabl_ota/backups`），采用纯 A/B 拓扑对称性定位空洞（兼容无 AVB Footer 或自签第三方 ROM），按 `StartingLBA` 消除中段全零空洞并经两阶段写盘 + `fsync` + `BLKFLSBUF` 回读校验，完成后自动清理 `config.conf` 中的旧版 `gpt_holes=` 字段（已为原厂 GPT 时返回退出码 `3`，已为零空洞更名布局或迁移成功返回 `0`）。
   - `pabld ota-check [--sock <path>] [--ue-pid <pid>] [--proc-root <dir>] [--boot-id-file <path>] [--completed-boot-id-file <path>] [--no-daemon]`：检测当前是否存在进行中或待重启的 OTA（空闲返回 `0` 与 `OK idle`，忙碌返回 `2` 与 `BUSY <reason>`），供 `customize.sh` 安装门禁与排障使用。
   - `pabld stop-daemon [--sock <path>] [--pid-file <path>] [--timeout-ms <ms>]`：向运行中的 `pabld` 发送 `SHUTDOWN`（不置位 `misc+0x1000` 一次性重启标志）并校验 PID 退出，供 `hotinstall.sh` 热切换使用。
   - `pabld wait-ready [--sock <path>] [--timeout-ms <ms>] [--require-hook]`：轮询 `UE_STATUS` 直至影子设备（以及可选的 `update_engine` 钩子）就绪。

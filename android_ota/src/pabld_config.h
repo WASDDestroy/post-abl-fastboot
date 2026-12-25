@@ -29,11 +29,6 @@ typedef struct {
     char                ksud_kmi[64];
     char                update_manifest_url[512];
     char                device_id[64];
-    char                gpt_holes_spec[512];
-    pabl_gpt_hole_def_t gpt_holes[PABL_MAX_GPT_HOLES];
-    size_t              gpt_hole_count;
-    int                 gpt_holes_config_error;
-    char                gpt_holes_config_err[160];
     char                detected_device[64];
     char                device_model[64];
     char                effective_device_key[64];
@@ -64,7 +59,7 @@ int  pabld_parse_pinned_partitions_csv(const char *spec, char out_names[MAX_PINN
                                        size_t *out_count, char *err, size_t err_sz);
 int  pabld_validate_manifest_url(const char *url, char *err, size_t err_sz);
 void pabld_set_default_config_values(void);
-void pabld_resolve_device_and_holes_profile(void);
+void pabld_resolve_device_profile(void);
 void pabld_load_config_from_path(const char *cfg_path);
 void pabld_load_config(void);
 void pabld_reload_policy_fields_from_config_path(const char *cfg_path);

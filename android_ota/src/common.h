@@ -247,16 +247,6 @@ _Static_assert(sizeof(pabl_boot_ver_stamp_t) == 64, "pabl_boot_ver_stamp_t must 
 _Static_assert(offsetof(pabl_boot_ver_stamp_t, crc32) == 60, "pabl_boot_ver_stamp_t crc32 offset must be 60");
 #endif
 
-typedef struct {
-    char     name[36];
-    uint64_t first_lba;
-    uint64_t num_lbas;
-    char     selinux_ctx[96];
-    int      slot_hint; /* -1 = global, 0 = _a, 1 = _b */
-} pabl_gpt_hole_def_t;
-
-#define PABL_MAX_GPT_HOLES 8
-
 /* crypto_util.c */
 uint32_t pabl_crc32_update(uint32_t prev_crc, const void *data, size_t len);
 
@@ -350,23 +340,6 @@ int pabl_read_boot_ver_stamp_fd(int fd, pabl_boot_ver_stamp_t *out_stamp, int *o
                                 char *err, size_t err_sz);
 int pabl_write_boot_ver_stamp_fd(int fd, const pabl_boot_ver_stamp_t *stamp_in,
                                  char *err, size_t err_sz);
-
-/* lun4_gpt.c */
-int pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t out_sz);
-size_t pabl_builtin_gpt_holes_for_device(const char *device_key,
-                                         pabl_gpt_hole_def_t *out,
-                                         size_t max_out);
-int pabl_parse_gpt_holes_spec(const char *spec,
-                              pabl_gpt_hole_def_t *out,
-                              size_t max_out,
-                              size_t *out_count,
-                              char *err,
-                              size_t err_sz);
-int pabl_validate_lun4_gpt_holes_fd(int fd, const char *dev_path,
-                                    const pabl_gpt_hole_def_t *holes, size_t hole_count,
-                                    uint64_t *out_disk_sz, char *err, size_t err_sz);
-int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_sz,
-                              char *err, size_t err_sz);
 
 #ifdef __cplusplus
 }

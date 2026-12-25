@@ -43,7 +43,7 @@
 3. BootShim 与 SEC 协议扫描：按目标机型的 `UEFI FD` 基址与大小配置 `bootshim.uefi_base` 与 `bootshim.uefi_size`，确认 `SecProtocolFinderLib` 能正确扫描原厂 `TE` 镜像并发布 SEC/DXE 协议。
 4. 显示面板与 Post-ABL DXE 兼容性：核对 AMOLED 面板工作模式（CMD Mode / Video Mode 与 DSC 参数）及帧缓冲基址；若原厂 ABL 移交后出现灰屏、掉电重启、USB 失联或 UFS 挂载失败，需逐一排查原厂 `ClockDxe`、`SPMIDxe`、`PmicDxe`、`QcomChargerDxeLA`、`QcomWDogDxe`、`UFSDxe` 与 `UsbConfigDxe` 在 Post-ABL 阶段的二次初始化行为（补丁模式可类比参考 [TB522FU 底层补丁说明](../platform-adaptation.md)，但绝对偏移必须对目标机型原厂二进制重新逆向确定）。
 5. 优先非破坏性验证与关键分区备份：多数已解锁 Bootloader 的一加高通机型在原厂 Fastboot 阶段支持 `fastboot boot <pabl_fb.img>` 直接从内存引导测试。正式写入 `boot` 分区前，务必先完成原厂 `boot`、`init_boot`、`vbmeta*`、基带/校准与欧加特有配置分区（如 `persist`、`modemst1`/`modemst2`、`param`、`oplusreserve*`）的完整只读备份。
-6. Android OTA Bridge（`android_ota`）适配说明：`pabld` 会按 `ro.product.device` / `ro.product.model` 自动禁用 TB522 三洞映射（`gpt_holes=0`）并动态发现 `/dev/block/bootdevice/by-name` 或 `/dev/block/platform/soc/*.ufshc/by-name`；`update.json` WebUI 支持按 `"devices"` 键名与 `"aliases"` 精确匹配一加机型并在不匹配时阻止跨机型在线刷入。若目标一加机型无需钉住修改版 NO_AVB `abl`/`xbl`，可在 `/data/adb/pabl_ota/config.conf` 将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补能力。
+6. Android OTA Bridge（`android_ota`）适配说明：`pabld` 会零配置自动探测 `xbmeta_a` / `qvmfw_a` / `qvmfw_b` 更名分区并动态发现 `/dev/block/bootdevice/by-name` 或 `/dev/block/platform/soc/*.ufshc/by-name`（保留原厂 GPT 时自动跳过别名映射）；`update.json` WebUI 支持按 `"devices"` 键名与 `"aliases"` 精确匹配一加机型并在不匹配时阻止跨机型在线刷入。若目标一加机型无需钉住修改版 NO_AVB `abl`/`xbl`，可在 `/data/adb/pabl_ota/config.conf` 将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补能力。
 
 ## 待实机验证项目清单
 

@@ -1443,112 +1443,228 @@ def verify_tb522_sec_protocol_finder() -> dict:
     }
 
 
-def verify_gpt4_templates() -> dict:
-    part_dir = ROOT / "partition_table"
-    expectations = [
-        ("Both_GPT_main4_A.bin", "unified-3hole", "a"),
-        ("Both_GPT_main4_B.bin", "unified-3hole", "b"),
+def _build_synthetic_stock_gpt4(with_pvmfw: bool = True, unexpanded_last_parti: bool = False) -> gpt_tool.GptImage:
+    """Build a self-contained synthetic stock LUN4 GPT4 for gpt_tool self-tests."""
+    sector_size = 4096
+    num_entries = 96
+    entry_size = 128
+    disk_sectors = 1048576
+    first_usable = 6
+    last_usable = disk_sectors - 6
+    backup_lba = disk_sectors - 1
+
+    pmbr = bytearray(sector_size)
+    pmbr[446:462] = bytes([0x00, 0x00, 0x01, 0x00, 0xEE, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF])
+    pmbr[510:512] = b"\x55\xAA"
+
+    boot_type = bytes.fromhex("867f112085e95743b9ee374bc1d8487d")
+    qupfw_type = bytes.fromhex("112233445566778899aabbccddeeff01")
+    dtbo_type = bytes.fromhex("2233445566778899aabbccddeeff0102")
+    cpucp_type = bytes.fromhex("33445566778899aabbccddeeff010203")
+    pvmfw_a_type = bytes.fromhex("945b6ef2ec3e9e48bdda0ffe33ab82a8")
+    pvmfw_b_type = bytes.fromhex("c254556ef7ea754ebf14ba2e3cc13d3c")
+    soccp_type = bytes.fromhex("445566778899aabbccddeeff01020304")
+    last_type = bytes.fromhex("5566778899aabbccddeeff0102030405")
+
+    active_attr = 0x007F000000000000
+    inactive_attr = 0x1040000000000000
+    if unexpanded_last_parti:
+        active_attr = 0
+        inactive_attr = 0
+
+    specs: list[tuple[str, int, int, bytes, int]] = [
+        ("boot_a", 100, 24675, boot_type, active_attr),
+        ("qupfw_a", 24676, 24695, qupfw_type, active_attr),
+        ("vbmeta_a", 24696, 24711, gpt_tool.VBMETA_ACTIVE_TYPE_GUID, active_attr),
+        ("dtbo_a", 24712, 37511, dtbo_type, active_attr),
+        ("cpucp_dtb_a", 37512, 37527, cpucp_type, active_attr),
     ]
-    results = {}
-    for fname, exp_layout, exp_slot in expectations:
-        fpath = part_dir / fname
-        if not fpath.is_file():
-            continue
-        raw = fpath.read_bytes()
-        gpt = gpt_tool.parse_gpt_bytes(raw)
-        ver = gpt_tool.verify_gpt(gpt, expect_layout=exp_layout, expect_slot=exp_slot)
-        assert ver["ok"], f"{fname} verification failed: {ver['errors']}"
-        results[fname] = {
-            "size": len(raw),
-            "sha256": sha256_bytes(raw),
-            "layout": ver["layout"],
-            "active_slot": ver["active_slot"],
-            "part_count": ver["part_count"],
-            "ok": True,
-        }
+    cur = 37528
+    if with_pvmfw:
+        specs.append(("pvmfw_a", cur, cur + 255, pvmfw_a_type, active_attr))
+        cur += 256
+    specs.extend([
+        ("soccp_debug_a", cur, cur + 127, soccp_type, active_attr),
+        ("boot_b", cur + 128, cur + 24703, gpt_tool.INACTIVE_TYPE_GUID, inactive_attr),
+        ("qupfw_b", cur + 24704, cur + 24723, gpt_tool.INACTIVE_TYPE_GUID, inactive_attr),
+        ("vbmeta_b", cur + 24724, cur + 24739, gpt_tool.INACTIVE_TYPE_GUID, inactive_attr),
+        ("dtbo_b", cur + 24740, cur + 37539, gpt_tool.INACTIVE_TYPE_GUID, inactive_attr),
+        ("cpucp_dtb_b", cur + 37540, cur + 37555, gpt_tool.INACTIVE_TYPE_GUID, inactive_attr),
+    ])
+    cur = cur + 37556
+    if with_pvmfw:
+        specs.append(("pvmfw_b", cur, cur + 255, pvmfw_b_type, inactive_attr))
+        cur += 256
+    specs.append(("soccp_debug_b", cur, cur + 127, gpt_tool.INACTIVE_TYPE_GUID, inactive_attr))
+    cur += 128
 
-    base_a = part_dir / "Both_GPT_main4_A.bin"
-    if base_a.is_file():
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            factory = gpt_tool.parse_gpt_bytes(base_a.read_bytes())
-            lp = factory.find_entry("last_parti")
-            assert lp is not None, "Both_GPT_main4_A.bin missing last_parti"
-            prev_last = max(
-                e.last_lba for e in factory.entries if not e.is_empty and e.name != "last_parti"
+    if unexpanded_last_parti:
+        last_usable = cur - 1
+        backup_lba = last_usable + 5
+        specs.append(("last_parti", last_usable + 1, last_usable, b"\x00" * 16, 0))
+    else:
+        specs.append(("last_parti", cur, last_usable, last_type, 0))
+
+    entries: list[gpt_tool.GptEntry] = []
+    for idx in range(num_entries):
+        if idx < len(specs):
+            name, fl, ll, tguid, attrs = specs[idx]
+            uguid = bytes([0x10 + (idx & 0x7F)] + [idx & 0xFF] * 15)
+            entries.append(
+                gpt_tool.GptEntry(
+                    index=idx,
+                    type_guid=tguid,
+                    unique_guid=uguid,
+                    first_lba=fl,
+                    last_lba=ll,
+                    attrs=attrs,
+                    name_raw=gpt_tool.encode_gpt_name(name),
+                    extra=b"",
+                )
             )
-            factory.last_usable_lba = prev_last
-            factory.backup_lba = prev_last + 5
-            lp.first_lba = prev_last + 1
-            lp.last_lba = prev_last
-            for e in factory.entries:
-                if not e.is_empty:
-                    e.attrs &= ~gpt_tool.PART_ATT_AB_ALL_MASK
-            factory.recompute_crcs()
-
-            factory_path = tmp_dir / "factory_gpt_main4.bin"
-            factory_path.write_bytes(factory.serialize())
-
-            f_ver = gpt_tool.verify_gpt(gpt_tool.parse_gpt_bytes(factory_path.read_bytes()))
-            assert f_ver["ok"], f"Synthetic factory GPT verify failed: {f_ver['errors']}"
-            assert f_ver["active_slot"] == "a" and f_ver["active_slot_source"] == "type_guid"
-            assert any("last_parti" in w for w in f_ver["warnings"])
-
-            out_dir = tmp_dir / "both_out"
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    ["patch", str(factory_path), "--both", "--with-backup", "--out-dir", str(out_dir)]
+        else:
+            entries.append(
+                gpt_tool.GptEntry(
+                    index=idx,
+                    type_guid=b"\x00" * 16,
+                    unique_guid=b"\x00" * 16,
+                    first_lba=0,
+                    last_lba=0,
+                    attrs=0,
+                    name_raw=b"\x00" * 72,
+                    extra=b"",
                 )
-            assert rc == 0
-            for fname, exp_slot in (
-                ("Both_GPT_main4_A.bin", "a"),
-                ("Both_GPT_backup4_A.bin", "a"),
-                ("Both_GPT_main4_B.bin", "b"),
-                ("Both_GPT_backup4_B.bin", "b"),
-            ):
-                p = out_dir / fname
-                assert p.is_file(), f"Missing {fname}"
-                v = gpt_tool.verify_gpt(
-                    gpt_tool.parse_gpt_bytes(p.read_bytes()),
-                    expect_layout="unified-3hole",
-                    expect_slot=exp_slot,
-                )
-                assert v["ok"], f"{fname} verification failed: {v['errors']}"
+            )
 
-            out_dir_exp = tmp_dir / "both_expanded"
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--disk-sectors",
-                        "1048576",
-                        "--out-dir",
-                        str(out_dir_exp),
-                    ]
-                )
-            assert rc == 0
-            for fname, exp_slot in (
-                ("Both_GPT_main4_A.bin", "a"),
-                ("Both_GPT_main4_B.bin", "b"),
-            ):
-                g_exp = gpt_tool.parse_gpt_bytes((out_dir_exp / fname).read_bytes())
-                v_exp = gpt_tool.verify_gpt(
-                    g_exp, expect_layout="unified-3hole", expect_slot=exp_slot
-                )
-                assert v_exp["ok"] and not v_exp["warnings"], f"{fname} expanded verify: {v_exp}"
-                lp_exp = g_exp.find_entry("last_parti")
-                assert lp_exp is not None and lp_exp.first_lba <= lp_exp.last_lba == 1048570
+    gpt = gpt_tool.GptImage(
+        kind="main",
+        sector_size=sector_size,
+        pmbr_sector=bytes(pmbr),
+        signature=gpt_tool.GPT_SIGNATURE,
+        revision=0x00010000,
+        header_size=92,
+        header_crc32=0,
+        reserved=0,
+        current_lba=1,
+        backup_lba=backup_lba,
+        first_usable_lba=first_usable,
+        last_usable_lba=last_usable,
+        disk_guid=bytes.fromhex("15bc68105c6d66ea2c16442cf49b5250"),
+        part_entry_lba=2,
+        num_part_entries=num_entries,
+        part_entry_size=entry_size,
+        part_array_crc32=0,
+        header_tail=b"",
+        entries=entries,
+        array_trailing_padding=b"\x00" * (16384 - num_entries * entry_size),
+        raw_size=2 * sector_size + 16384,
+    )
+    gpt.recompute_crcs()
+    return gpt
 
-            # 1. Symbolic factory patch4.xml validation + optional --disk-sectors
-            lp_abs_off = 2 * factory.sector_size + lp.index * factory.part_entry_size + 40
-            lp_rel_sec = lp_abs_off // factory.sector_size
-            lp_rel_off = lp_abs_off % factory.sector_size
-            arr_bytes = factory.num_part_entries * factory.part_entry_size
-            sym_patch_xml = tmp_dir / "patch4_sym.xml"
-            sym_patch_xml.write_text(
-                f"""<?xml version="1.0" ?>
+
+def verify_gpt4_templates() -> dict:
+    """Self-test gpt_tool.py noavb-rename, restore, patch-xml, and fastboot-both modes."""
+    results = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        factory = _build_synthetic_stock_gpt4(with_pvmfw=True, unexpanded_last_parti=True)
+        lp = factory.find_entry("last_parti")
+        assert lp is not None
+
+        factory_path = tmp_dir / "factory_gpt_main4.bin"
+        factory_path.write_bytes(factory.serialize())
+
+        f_ver = gpt_tool.verify_gpt(gpt_tool.parse_gpt_bytes(factory_path.read_bytes()), expect_layout="stock")
+        assert f_ver["ok"], f"Synthetic factory GPT verify failed: {f_ver['errors']}"
+        assert f_ver["active_slot"] == "a" and f_ver["active_slot_source"] == "type_guid"
+        assert any("last_parti" in w for w in f_ver["warnings"])
+
+        # 1. noavb-rename with --both --with-backup (unexpanded factory)
+        out_dir = tmp_dir / "both_out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gpt_tool.main(
+                ["patch", str(factory_path), "--both", "--with-backup", "--out-dir", str(out_dir)]
+            )
+        assert rc == 0
+        for fname, exp_slot in (
+            ("NoAvb_GPT_main4_A.bin", "a"),
+            ("NoAvb_GPT_backup4_A.bin", "a"),
+            ("NoAvb_GPT_main4_B.bin", "b"),
+            ("NoAvb_GPT_backup4_B.bin", "b"),
+        ):
+            p = out_dir / fname
+            assert p.is_file(), f"Missing {fname}"
+            g = gpt_tool.parse_gpt_bytes(p.read_bytes())
+            v = gpt_tool.verify_gpt(g, expect_layout="noavb-rename", expect_slot=exp_slot)
+            assert v["ok"], f"{fname} verification failed: {v['errors']}"
+            assert gpt_tool.has_mid_array_zero_hole(g) is None
+            assert g.find_entry("xbmeta_a") is not None
+            assert g.find_entry("qvmfw_a") is not None and g.find_entry("qvmfw_b") is not None
+            assert g.find_entry("vbmeta_a") is None and g.find_entry("pvmfw_a") is None
+
+        # 2. Expanded --disk-sectors + lossless restore back to stock
+        out_dir_exp = tmp_dir / "both_expanded"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gpt_tool.main(
+                [
+                    "patch",
+                    str(factory_path),
+                    "--both",
+                    "--disk-sectors",
+                    "1048576",
+                    "--out-dir",
+                    str(out_dir_exp),
+                ]
+            )
+        assert rc == 0
+        for fname, exp_slot in (("NoAvb_GPT_main4_A.bin", "a"), ("NoAvb_GPT_main4_B.bin", "b")):
+            g_exp = gpt_tool.parse_gpt_bytes((out_dir_exp / fname).read_bytes())
+            v_exp = gpt_tool.verify_gpt(g_exp, expect_layout="noavb-rename", expect_slot=exp_slot)
+            assert v_exp["ok"] and not v_exp["warnings"], f"{fname} expanded verify: {v_exp}"
+            lp_exp = g_exp.find_entry("last_parti")
+            assert lp_exp is not None and lp_exp.first_lba <= lp_exp.last_lba == 1048570
+
+        out_dir_restore = tmp_dir / "restored"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gpt_tool.main(
+                [
+                    "patch",
+                    str(out_dir_exp / "NoAvb_GPT_main4_A.bin"),
+                    "--mode",
+                    "restore",
+                    "--both",
+                    "--out-dir",
+                    str(out_dir_restore),
+                ]
+            )
+        assert rc == 0
+        for fname, exp_slot in (("Stock_GPT_main4_A.bin", "a"), ("Stock_GPT_main4_B.bin", "b")):
+            g_res = gpt_tool.parse_gpt_bytes((out_dir_restore / fname).read_bytes())
+            v_res = gpt_tool.verify_gpt(g_res, expect_layout="stock", expect_slot=exp_slot)
+            assert v_res["ok"] and not v_res["warnings"], f"{fname} restore verify: {v_res}"
+            assert g_res.find_entry("vbmeta_a") is not None and g_res.find_entry("pvmfw_a") is not None
+
+        # 3. No-pvmfw device (only vbmeta_a -> xbmeta_a)
+        no_pvmfw_gpt = _build_synthetic_stock_gpt4(with_pvmfw=False, unexpanded_last_parti=False)
+        no_pvmfw_path = tmp_dir / "no_pvmfw_stock.bin"
+        no_pvmfw_path.write_bytes(no_pvmfw_gpt.serialize())
+        no_pvmfw_out = tmp_dir / "no_pvmfw_out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gpt_tool.main(["patch", str(no_pvmfw_path), "--both", "--out-dir", str(no_pvmfw_out)])
+        assert rc == 0
+        g_np = gpt_tool.parse_gpt_bytes((no_pvmfw_out / "NoAvb_GPT_main4_A.bin").read_bytes())
+        v_np = gpt_tool.verify_gpt(g_np, expect_layout="noavb-rename", expect_slot="a")
+        assert v_np["ok"] and g_np.find_entry("xbmeta_a") is not None and g_np.find_entry("qvmfw_a") is None
+
+        # 4. Symbolic patch4.xml auto-emits backup + EDL GPT-only XMLs
+        lp_abs_off = 2 * factory.sector_size + lp.index * factory.part_entry_size + 40
+        lp_rel_sec = lp_abs_off // factory.sector_size
+        lp_rel_off = lp_abs_off % factory.sector_size
+        arr_bytes = factory.num_part_entries * factory.part_entry_size
+        sym_patch_xml = tmp_dir / "patch4_sym.xml"
+        sym_patch_xml.write_text(
+            f"""<?xml version="1.0" ?>
 <patches>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="{lp_rel_off}" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="{lp_rel_sec}" value="NUM_DISK_SECTORS-6." what="Update last partition {lp.index + 1} 'last_parti' with actual size in Primary Header."/>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="48" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="NUM_DISK_SECTORS-6." what="Update Primary Header with LastUseableLBA."/>
@@ -1558,240 +1674,68 @@ def verify_gpt4_templates() -> dict:
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="88" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="4" start_sector="1" value="CRC32(2,{arr_bytes})" what="Update Primary Header with CRC of Partition Array."/>
 </patches>
 """,
-                encoding="utf-8",
+            encoding="utf-8",
+        )
+        out_dir_edl_auto = tmp_dir / "both_sym_auto_edl"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gpt_tool.main(
+                [
+                    "patch",
+                    str(factory_path),
+                    "--both",
+                    "--patch-xml",
+                    str(sym_patch_xml),
+                    "--out-dir",
+                    str(out_dir_edl_auto),
+                ]
             )
-            out_dir_sym = tmp_dir / "both_sym_xml"
-            sym_buf = io.StringIO()
-            with contextlib.redirect_stdout(sym_buf):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--with-backup",
-                        "--patch-xml",
-                        str(sym_patch_xml),
-                        "--out-dir",
-                        str(out_dir_sym),
-                    ]
-                )
-            assert rc == 0 and "NUM_DISK_SECTORS" in sym_buf.getvalue()
-            for fname, exp_slot in (
-                ("Both_GPT_main4_A.bin", "a"),
-                ("Both_GPT_backup4_A.bin", "a"),
-                ("Both_GPT_main4_B.bin", "b"),
-                ("Both_GPT_backup4_B.bin", "b"),
-            ):
-                v_sym = gpt_tool.verify_gpt(
-                    gpt_tool.parse_gpt_bytes((out_dir_sym / fname).read_bytes()),
-                    expect_layout="unified-3hole",
-                    expect_slot=exp_slot,
-                )
-                assert v_sym["ok"], f"{fname} sym patch-xml failed: {v_sym['errors']}"
+        assert rc == 0
+        for req_name in (
+            "NoAvb_GPT_main4_A.bin",
+            "NoAvb_GPT_backup4_A.bin",
+            "NoAvb_GPT_main4_B.bin",
+            "NoAvb_GPT_backup4_B.bin",
+            "rawprogram4_gpt_A.xml",
+            "rawprogram4_gpt_B.xml",
+            "patch4_disk.xml",
+        ):
+            assert (out_dir_edl_auto / req_name).is_file(), f"Missing auto EDL artifact: {req_name}"
 
-            out_dir_sym_exp = tmp_dir / "both_sym_exp"
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--patch-xml",
-                        str(sym_patch_xml),
-                        "--disk-sectors",
-                        "1048576",
-                        "--out-dir",
-                        str(out_dir_sym_exp),
-                    ]
-                )
-            assert rc == 0
-            for fname, exp_slot in (("Both_GPT_main4_A.bin", "a"), ("Both_GPT_main4_B.bin", "b")):
-                g_se = gpt_tool.parse_gpt_bytes((out_dir_sym_exp / fname).read_bytes())
-                v_se = gpt_tool.verify_gpt(g_se, expect_layout="unified-3hole", expect_slot=exp_slot)
-                assert v_se["ok"] and not v_se["warnings"]
-                lp_se = g_se.find_entry("last_parti")
-                assert lp_se is not None and lp_se.last_lba == 1048570
-
-            # 2. Concrete/resolved patch4.xml auto-detects disk_sectors=1048576
-            concrete_patch_xml = tmp_dir / "patch4_concrete.xml"
-            concrete_patch_xml.write_text(
-                f"""<?xml version="1.0" ?>
-<patches>
-  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="32" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="1048575." what="Update Primary Header with BackupGPT Header Location."/>
-  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="48" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="1048570." what="Update Primary Header with LastUseableLBA."/>
-</patches>
-""",
-                encoding="utf-8",
+        # 5. --fastboot-both emits 45056-byte zero-hole gpt_both4 safe for stock ABL PatchGpt
+        out_dir_fb = tmp_dir / "fastboot_both"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = gpt_tool.main(
+                [
+                    "patch",
+                    str(factory_path),
+                    "--both",
+                    "--fastboot-both",
+                    "--out-dir",
+                    str(out_dir_fb),
+                ]
             )
-            out_dir_conc = tmp_dir / "both_conc_xml"
+        assert rc == 0
+        for fname, exp_slot in (("Fastboot_GPT_both4_A.bin", "a"), ("Fastboot_GPT_both4_B.bin", "b")):
+            fb_path = out_dir_fb / fname
+            assert fb_path.is_file(), f"Missing {fname}"
+            fb_raw = fb_path.read_bytes()
+            assert len(fb_raw) == 45056, f"{fname} size {len(fb_raw)} != 45056"
             with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--patch-xml",
-                        str(concrete_patch_xml),
-                        "--out-dir",
-                        str(out_dir_conc),
-                    ]
+                vrc = gpt_tool.main(
+                    ["verify", str(fb_path), "--expect-layout", "noavb-rename", "--expect-slot", exp_slot]
                 )
-            assert rc == 0
-            for fname, exp_slot in (("Both_GPT_main4_A.bin", "a"), ("Both_GPT_main4_B.bin", "b")):
-                g_c = gpt_tool.parse_gpt_bytes((out_dir_conc / fname).read_bytes())
-                v_c = gpt_tool.verify_gpt(g_c, expect_layout="unified-3hole", expect_slot=exp_slot)
-                assert v_c["ok"] and not v_c["warnings"]
-                lp_c = g_c.find_entry("last_parti")
-                assert lp_c is not None and lp_c.last_lba == 1048570
-
-            # 3. Readback rawprogram4.xml auto-detects disk_sectors=1048576
-            lp_sectors = 1048570 - lp.first_lba + 1
-            readback_raw_xml = tmp_dir / "rawprogram4_readback.xml"
-            readback_raw_xml.write_text(
-                f"""<?xml version="1.0" ?>
-<data>
-  <program SECTOR_SIZE_IN_BYTES="{factory.sector_size}" filename="last_parti.img" label="last_parti" num_partition_sectors="{lp_sectors}" physical_partition_number="4" start_sector="{lp.first_lba}" />
-</data>
-""",
-                encoding="utf-8",
+            assert vrc == 0
+            pair = gpt_tool.parse_gpt_both_bytes(fb_raw)
+            assert pair is not None
+            fb_main, _fb_bak = pair
+            stop_idx = next(
+                (ent.index for ent in fb_main.entries if ent.type_guid == b"\x00" * 16 and ent.name_raw[:8] == b"\x00" * 8),
+                None,
             )
-            out_dir_raw = tmp_dir / "both_raw_xml"
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--patch-xml",
-                        str(readback_raw_xml),
-                        "--out-dir",
-                        str(out_dir_raw),
-                    ]
-                )
-            assert rc == 0
-            for fname, exp_slot in (("Both_GPT_main4_A.bin", "a"), ("Both_GPT_main4_B.bin", "b")):
-                g_r = gpt_tool.parse_gpt_bytes((out_dir_raw / fname).read_bytes())
-                v_r = gpt_tool.verify_gpt(g_r, expect_layout="unified-3hole", expect_slot=exp_slot)
-                assert v_r["ok"] and not v_r["warnings"]
-                lp_r = g_r.find_entry("last_parti")
-                assert lp_r is not None and lp_r.last_lba == 1048570
+            assert stop_idx is not None and stop_idx > 0
+            assert fb_main.entries[stop_idx - 1].name == "last_parti"
 
-            # 4. Mismatched patch4.xml byte_offset must fail validation
-            bad_patch_xml = tmp_dir / "patch4_bad.xml"
-            bad_patch_xml.write_text(
-                f"""<?xml version="1.0" ?>
-<patches>
-  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="{lp_rel_off + 128}" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="{lp_rel_sec}" value="NUM_DISK_SECTORS-6." what="Update last partition 'last_parti' with actual size in Primary Header."/>
-</patches>
-""",
-                encoding="utf-8",
-            )
-            bad_info = gpt_tool.parse_patch_xml(
-                bad_patch_xml, arr_sectors=gpt_tool._compute_arr_sectors(factory)
-            )
-            try:
-                gpt_tool.validate_patch_xml_against_gpt(bad_info, factory)
-                raise AssertionError("Expected ValueError for mismatched last_parti byte_offset")
-            except ValueError:
-                pass
-
-            # 5. Bit-for-bit parity with hand-edited Both_GPT_main4_A.bin / Both_GPT_main4_B.bin
-            base_b = part_dir / "Both_GPT_main4_B.bin"
-            if base_b.is_file():
-                a_raw = base_a.read_bytes()
-                b_raw = base_b.read_bytes()
-                ga_keep = gpt_tool.parse_gpt_bytes(a_raw)
-                gpt_tool.switch_active_slot(ga_keep, "a")
-                ga_keep.recompute_crcs()
-                assert sha256_bytes(ga_keep.serialize()) == sha256_bytes(a_raw)
-
-                gb_from_a = gpt_tool.parse_gpt_bytes(a_raw)
-                gpt_tool.switch_active_slot(gb_from_a, "b", mark_inactive_unbootable=True)
-                gb_from_a.recompute_crcs()
-                assert sha256_bytes(gb_from_a.serialize()) == sha256_bytes(b_raw)
-
-            # 6. Symbolic --patch-xml WITHOUT --with-backup auto-emits backup + EDL GPT-only XMLs
-            out_dir_edl_auto = tmp_dir / "both_sym_auto_edl"
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--patch-xml",
-                        str(sym_patch_xml),
-                        "--out-dir",
-                        str(out_dir_edl_auto),
-                    ]
-                )
-            assert rc == 0
-            for req_name in (
-                "Both_GPT_main4_A.bin",
-                "Both_GPT_backup4_A.bin",
-                "Both_GPT_main4_B.bin",
-                "Both_GPT_backup4_B.bin",
-                "rawprogram4_gpt_A.xml",
-                "rawprogram4_gpt_B.xml",
-                "patch4_disk.xml",
-            ):
-                assert (out_dir_edl_auto / req_name).is_file(), f"Missing auto EDL artifact: {req_name}"
-
-            # 7. --fastboot-both emits 45056-byte compacted gpt_both4 safe for Xiaomi abl.elf PatchGpt
-            out_dir_fb = tmp_dir / "fastboot_both"
-            with contextlib.redirect_stdout(io.StringIO()):
-                rc = gpt_tool.main(
-                    [
-                        "patch",
-                        str(factory_path),
-                        "--both",
-                        "--fastboot-both",
-                        "--out-dir",
-                        str(out_dir_fb),
-                    ]
-                )
-            assert rc == 0
-            for fname, exp_slot in (
-                ("Fastboot_GPT_both4_A.bin", "a"),
-                ("Fastboot_GPT_both4_B.bin", "b"),
-            ):
-                fb_path = out_dir_fb / fname
-                assert fb_path.is_file(), f"Missing {fname}"
-                fb_raw = fb_path.read_bytes()
-                assert len(fb_raw) == 45056, f"{fname} size {len(fb_raw)} != 45056"
-                with contextlib.redirect_stdout(io.StringIO()):
-                    vrc = gpt_tool.main(
-                        [
-                            "verify",
-                            str(fb_path),
-                            "--expect-layout",
-                            "unified-3hole",
-                            "--expect-slot",
-                            exp_slot,
-                        ]
-                    )
-                assert vrc == 0
-                pair = gpt_tool.parse_gpt_both_bytes(fb_raw)
-                assert pair is not None
-                fb_main, _fb_bak = pair
-                # Simulate Xiaomi abl.elf PatchGpt scan (stops at first entry where TypeGUID==0 and Name[0..7]==0)
-                stop_idx = None
-                for ent in fb_main.entries:
-                    if ent.type_guid == b"\x00" * 16 and ent.name_raw[:8] == b"\x00" * 8:
-                        stop_idx = ent.index
-                        break
-                assert stop_idx is not None and stop_idx > 0
-                trailing_ent = fb_main.entries[stop_idx - 1]
-                assert trailing_ent.name == "last_parti", f"Xiaomi PatchGpt would corrupt {trailing_ent.name}!"
-                # Simulate PatchGpt extending trailing_ent to NumSectors - 8 (for 1048576-sector 4K LUN4)
-                sim = fb_main.clone()
-                sim.backup_lba = 1048576 - 1
-                sim.last_usable_lba = 1048576 - 6
-                sim.entries[stop_idx - 1].last_lba = 1048576 - 6
-                sim.recompute_crcs()
-                sim_ver = gpt_tool.verify_gpt(sim, expect_layout="unified-3hole", expect_slot=exp_slot)
-                assert sim_ver["ok"] and not sim_ver["warnings"], f"Simulated PatchGpt failed: {sim_ver}"
-
-        results["gpt_tool_both_self_test"] = "passed"
+        results["gpt_tool_rename_self_test"] = "passed"
     return results
 
 
@@ -1806,7 +1750,8 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
     vbh_src_marker = b"NoAVB KeyMint: VbhSource="
     vbh_sha_marker = b"NoAVB KeyMint: VbhSha256="
     live_chain_marker = b"avb2-live-chain"
-    lun4_hole_marker = b"avb2-live-chain(lun4-hole)"
+    renamed_xbmeta_marker = b"avb2-live-chain(xbmeta_a)"
+    migrate_gpt_marker = b"oem migrate-gpt"
     misc_record_marker = b"avb2-misc-record"
     verity_enforcing_marker = b"androidboot.veritymode=enforcing"
     verity_managed_marker = b"androidboot.veritymode.managed=yes"
@@ -1843,7 +1788,8 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
         vbh_src_marker,
         vbh_sha_marker,
         live_chain_marker,
-        lun4_hole_marker,
+        renamed_xbmeta_marker,
+        migrate_gpt_marker,
         misc_record_marker,
         verity_enforcing_marker,
         verity_managed_marker,

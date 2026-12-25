@@ -72,6 +72,7 @@
 #include <Library/BootLinux.h>
 #include <Library/LinuxLoaderLib.h>
 #include <Library/UefiLib.h>
+#include <Library/PrintLib.h>
 #include <Library/DebugLib.h>
 #include <Library/Debug.h>
 #include <Uefi.h>
@@ -2663,4 +2664,710 @@ LoadAndValidateDtboImg (BootInfo *Info,
   }
 
   return TRUE;
+}
+
+/* ---- Legacy 3-hole / 1-hole LUN4 GPT -> zero-hole renamed layout migrator ---- */
+
+#define PABL_MIG_MAX_GAPS 64U
+#define PABL_MIG_MIN_PVMFW_BYTES (64ULL * 1024ULL)
+
+typedef struct {
+  UINT64 FirstLba;
+  UINT64 LastLba;
+  UINT64 Sectors;
+  CHAR8  PrevName[40];
+  CHAR8  NextName[40];
+} PABL_GPT_GAP_INFO;
+
+STATIC CONST EFI_GUID mPablInactiveTypeGuid = {
+  0x77036cd4, 0x03d5, 0x42bb, { 0x8e, 0xd1, 0x37, 0xe5, 0xa8, 0x8b, 0xaa, 0x34 }
+};
+STATIC CONST EFI_GUID mPablPvmfwATypeGuid = {
+  0xf26e5b94, 0x3eec, 0x489e, { 0xbd, 0xda, 0x0f, 0xfe, 0x33, 0xab, 0x82, 0xa8 }
+};
+STATIC CONST EFI_GUID mPablPvmfwBTypeGuid = {
+  0x6e5554c2, 0xeaf7, 0x4e75, { 0xbf, 0x14, 0xba, 0x2e, 0x3c, 0xc1, 0x3d, 0x3c }
+};
+
+STATIC VOID
+GptEntryNameToAscii (CONST UINT8 *Entry, CHAR8 *Out, UINTN OutSz)
+{
+  UINTN Idx;
+  UINTN Pos = 0;
+
+  if ((Entry == NULL) || (Out == NULL) || (OutSz == 0)) {
+    return;
+  }
+  for (Idx = 0; (Idx < 36U) && ((Pos + 1U) < OutSz); Idx++) {
+    UINT16 Ch = (UINT16)Entry[56U + (Idx * 2U)] |
+                ((UINT16)Entry[56U + (Idx * 2U) + 1U] << 8);
+    if (Ch == 0U) {
+      break;
+    }
+    Out[Pos++] = (Ch < 0x80U) ? (CHAR8)Ch : '?';
+  }
+  Out[Pos] = '\0';
+}
+
+STATIC VOID
+SetGptEntryAsciiName (UINT8 *Entry, CONST CHAR8 *AsciiName)
+{
+  UINTN Idx;
+
+  gBS->SetMem (Entry + 56U, 72U, 0);
+  if (AsciiName == NULL) {
+    return;
+  }
+  for (Idx = 0; (Idx < 36U) && (AsciiName[Idx] != '\0'); Idx++) {
+    Entry[56U + (Idx * 2U)] = (UINT8)AsciiName[Idx];
+    Entry[56U + (Idx * 2U) + 1U] = 0U;
+  }
+}
+
+STATIC BOOLEAN
+EndsWithSlotSuffixAscii (CONST CHAR8 *Name, CHAR8 SlotCh)
+{
+  UINTN Len = AsciiStrLen (Name);
+  return (Len >= 3U) && (Name[Len - 2U] == '_') && (Name[Len - 1U] == SlotCh);
+}
+
+STATIC BOOLEAN
+NamesAreAbMirror (CONST CHAR8 *NameA, CONST CHAR8 *NameB)
+{
+  UINTN LenA = AsciiStrLen (NameA);
+  UINTN LenB = AsciiStrLen (NameB);
+
+  if ((LenA != LenB) || (LenA < 3U)) {
+    return FALSE;
+  }
+  if (!EndsWithSlotSuffixAscii (NameA, 'a') ||
+      !EndsWithSlotSuffixAscii (NameB, 'b')) {
+    return FALSE;
+  }
+  return (CompareMem (NameA, NameB, LenA - 2U) == 0);
+}
+
+STATIC VOID
+SwapSlotSuffixBToA (CONST CHAR8 *Src, CHAR8 *Dst, UINTN DstSz)
+{
+  UINTN Len;
+
+  AsciiStrCpyS (Dst, DstSz, Src);
+  Len = AsciiStrLen (Dst);
+  if ((Len >= 3U) && (Dst[Len - 2U] == '_') && (Dst[Len - 1U] == 'b')) {
+    Dst[Len - 1U] = 'a';
+  }
+}
+
+STATIC VOID
+DeriveDeterministicUuid (CONST UINT8 *DiskGuid,
+                         CONST CHAR8 *Name,
+                         UINT64 FirstLba,
+                         UINT32 Salt,
+                         UINT8 OutUuid[16])
+{
+  UINT8  Seed[64];
+  UINT32 W0 = 0, W1 = 0, W2 = 0, W3 = 0;
+  UINTN  NameLen = AsciiStrLen (Name);
+
+  gBS->SetMem (Seed, sizeof (Seed), 0);
+  gBS->CopyMem (Seed, (VOID *)DiskGuid, 16U);
+  PUT_LONG_LONG (Seed + 16U, FirstLba);
+  PUT_LONG (Seed + 24U, Salt);
+  if (NameLen > 32U) {
+    NameLen = 32U;
+  }
+  gBS->CopyMem (Seed + 28U, (VOID *)Name, NameLen);
+
+  Seed[60] = 0x11;
+  gBS->CalculateCrc32 (Seed, sizeof (Seed), &W0);
+  Seed[60] = 0x22;
+  gBS->CalculateCrc32 (Seed, sizeof (Seed), &W1);
+  Seed[60] = 0x33;
+  gBS->CalculateCrc32 (Seed, sizeof (Seed), &W2);
+  Seed[60] = 0x44;
+  gBS->CalculateCrc32 (Seed, sizeof (Seed), &W3);
+
+  PUT_LONG (OutUuid + 0U, W0);
+  PUT_LONG (OutUuid + 4U, W1);
+  PUT_LONG (OutUuid + 8U, W2);
+  PUT_LONG (OutUuid + 12U, W3);
+  OutUuid[7] = (UINT8)((OutUuid[7] & 0x0FU) | 0x40U);
+  OutUuid[8] = (UINT8)((OutUuid[8] & 0x3FU) | 0x80U);
+}
+
+STATIC BOOLEAN
+GapLooksLikePvmfwPayload (EFI_BLOCK_IO_PROTOCOL *BlockIo,
+                          UINT32 BlkSz,
+                          CONST PABL_GPT_GAP_INFO *Gap)
+{
+  UINT8      *BlkBuf;
+  BOOLEAN    Match = FALSE;
+  EFI_STATUS Status;
+
+  BlkBuf = AllocateZeroPool (BlkSz);
+  if (BlkBuf == NULL) {
+    return FALSE;
+  }
+  Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId,
+                                Gap->FirstLba, BlkSz, BlkBuf);
+  if (!EFI_ERROR (Status) && (CompareMem (BlkBuf, "ANDROID!", 8) == 0)) {
+    Match = TRUE;
+  }
+  if (!Match && (BlkSz >= 64U)) {
+    Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId,
+                                  Gap->LastLba, BlkSz, BlkBuf);
+    if (!EFI_ERROR (Status) &&
+        (CompareMem (BlkBuf + (BlkSz - 64U), "AVBf", 4) == 0)) {
+      Match = TRUE;
+    }
+  }
+  FreePool (BlkBuf);
+  return Match;
+}
+
+EFI_STATUS
+MigrateLegacyHoleGptToRenamed (BOOLEAN DryRun,
+                               GPT_UPDATE_INFO_CB InfoCb OPTIONAL,
+                               CHAR8 *SummaryBuf OPTIONAL,
+                               UINTN SummaryBufSize)
+{
+  INT32                 VbBIdx;
+  INT32                 BootAIdx;
+  INT32                 BootBIdx;
+  UINT32                Lun;
+  HandleInfo            BlockIoHandle[MAX_HANDLEINF_LST_SIZE];
+  UINT32                MaxHandles = MAX_HANDLEINF_LST_SIZE;
+  EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
+  UINT64                DeviceDensity;
+  UINT32                BlkSz;
+  UINT64                NumSectors;
+  UINT8                 *RawPrimary = NULL;
+  UINT8                 *RawBackup = NULL;
+  UINT8                 *BothBuf = NULL;
+  struct GptHeaderData  PriHdr;
+  struct GptHeaderData  BakHdr;
+  UINT32                RawEntryBytes;
+  UINT32                RawEntryBlks;
+  UINT32                PartEntryArrSz;
+  UINT32                BothTotalSz;
+  UINT8                 *PriEntries;
+  UINT8                 *BakEntries;
+  UINT32                ValidIndices[MAX_NUM_PARTITIONS];
+  UINT32                ValidCount = 0;
+  BOOLEAN               HasVbmetaA = FALSE;
+  BOOLEAN               HasXbmetaA = FALSE;
+  BOOLEAN               HasVbmetaB = FALSE;
+  BOOLEAN               HasPvmfwA = FALSE;
+  BOOLEAN               HasPvmfwB = FALSE;
+  BOOLEAN               HasQvmfwA = FALSE;
+  BOOLEAN               HasQvmfwB = FALSE;
+  BOOLEAN               HasMidZeroHole = FALSE;
+  BOOLEAN               SeenEmpty = FALSE;
+  INT32                 VbBSortedPos = -1;
+  UINT64                SlotAAttrRef = 0;
+  UINT64                SlotBAttrRef = 0;
+  UINT32                i;
+  UINT32                j;
+  PABL_GPT_GAP_INFO     Gaps[PABL_MIG_MAX_GAPS];
+  UINT32                GapCount = 0;
+  INT32                 XbGapIdx = -1;
+  INT32                 QvAGapIdx = -1;
+  INT32                 QvBGapIdx = -1;
+  UINT32                NewCount = 0;
+  UINT8                 NewEntries[3][PARTITION_ENTRY_SIZE];
+  EFI_STATUS            Status = EFI_DEVICE_ERROR;
+  CHAR8                 Msg[256];
+  CHAR8                 ErrMsg[128] = "";
+  GPT_IMAGE_KIND        Kind = GPT_IMAGE_KIND_INVALID;
+  Slot                  CurSlot;
+  BOOLEAN               SlotAActive = TRUE;
+
+  if ((SummaryBuf != NULL) && (SummaryBufSize > 0)) {
+    SummaryBuf[0] = '\0';
+  }
+
+  VbBIdx = GetPartitionIndex ((CHAR16 *)L"vbmeta_b");
+  BootAIdx = GetPartitionIndex ((CHAR16 *)L"boot_a");
+  BootBIdx = GetPartitionIndex ((CHAR16 *)L"boot_b");
+  if ((VbBIdx == INVALID_PTN) || (BootAIdx == INVALID_PTN) ||
+      (BootBIdx == INVALID_PTN)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  "Missing vbmeta_b / boot_a / boot_b anchors on device");
+    return EFI_NOT_FOUND;
+  }
+
+  Lun = GetPartitionLunFromIndex ((UINT32)VbBIdx);
+  if ((GetPartitionLunFromIndex ((UINT32)BootAIdx) != Lun) ||
+      (GetPartitionLunFromIndex ((UINT32)BootBIdx) != Lun)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  "LUN mismatch between vbmeta_b and boot_a/boot_b");
+    return EFI_VOLUME_CORRUPTED;
+  }
+
+  if (GetStorageHandle ((INT32)Lun, BlockIoHandle, &MaxHandles) != EFI_SUCCESS ||
+      (MaxHandles != 1)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  "Failed to acquire whole-disk BlockIo for LUN4");
+    return EFI_NOT_FOUND;
+  }
+
+  BlockIo = BlockIoHandle[0].BlkIo;
+  DeviceDensity = GetPartitionSize (BlockIo);
+  BlkSz = BlockIo->Media->BlockSize;
+  if ((DeviceDensity == 0) || (BlkSz < 512U) || ((BlkSz & (BlkSz - 1U)) != 0U)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Invalid LUN4 geometry");
+    return EFI_DEVICE_ERROR;
+  }
+  NumSectors = DeviceDensity / BlkSz;
+
+  /* Read PMBR + Primary GPT header + max partition array (16 KiB+). */
+  RawPrimary = AllocateZeroPool ((2U * BlkSz) + MIN_PARTITION_ARRAY_SIZE);
+  if (RawPrimary == NULL) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Out of memory reading primary GPT");
+    return EFI_OUT_OF_RESOURCES;
+  }
+  Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, 0,
+                                (2U * BlkSz) + MIN_PARTITION_ARRAY_SIZE,
+                                RawPrimary);
+  if (EFI_ERROR (Status)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Failed reading primary GPT");
+    goto Exit;
+  }
+
+  ParseSecondaryGpt = FALSE;
+  if (ParseGptHeader (&PriHdr, RawPrimary + BlkSz, DeviceDensity, BlkSz) != SUCCESS) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Invalid on-disk primary GPT header");
+    Status = EFI_VOLUME_CORRUPTED;
+    goto Exit;
+  }
+  RawEntryBytes = PriHdr.MaxPtCnt * PriHdr.PartEntrySz;
+  RawEntryBlks = (RawEntryBytes + BlkSz - 1U) / BlkSz;
+  PartEntryArrSz = RawEntryBlks * BlkSz;
+  if (PartEntryArrSz < MIN_PARTITION_ARRAY_SIZE) {
+    PartEntryArrSz = MIN_PARTITION_ARRAY_SIZE;
+  }
+  if (PartEntryArrSz > MIN_PARTITION_ARRAY_SIZE) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Unsupported GPT entry array size");
+    Status = EFI_UNSUPPORTED;
+    goto Exit;
+  }
+  PriEntries = RawPrimary + (2U * BlkSz);
+  if (VerifyGptEntryArrayCrc (PriEntries, &PriHdr) != SUCCESS) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Primary GPT entry array CRC mismatch");
+    Status = EFI_VOLUME_CORRUPTED;
+    goto Exit;
+  }
+
+  /* Verify Backup GPT header and entry array match primary before any edit. */
+  RawBackup = AllocateZeroPool (PartEntryArrSz + BlkSz);
+  if (RawBackup == NULL) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Out of memory reading backup GPT");
+    Status = EFI_OUT_OF_RESOURCES;
+    goto Exit;
+  }
+  if ((PriHdr.AlternateLba >= NumSectors) ||
+      (PriHdr.AlternateLba < (PartEntryArrSz / BlkSz))) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Invalid backup GPT LBA");
+    Status = EFI_VOLUME_CORRUPTED;
+    goto Exit;
+  }
+  Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId,
+                                PriHdr.AlternateLba - (PartEntryArrSz / BlkSz),
+                                PartEntryArrSz + BlkSz, RawBackup);
+  if (EFI_ERROR (Status)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Failed reading backup GPT");
+    goto Exit;
+  }
+  ParseSecondaryGpt = TRUE;
+  if (ParseGptHeader (&BakHdr, RawBackup + PartEntryArrSz, DeviceDensity, BlkSz) != SUCCESS) {
+    ParseSecondaryGpt = FALSE;
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Invalid on-disk backup GPT header");
+    Status = EFI_VOLUME_CORRUPTED;
+    goto Exit;
+  }
+  ParseSecondaryGpt = FALSE;
+  BakEntries = RawBackup;
+  if ((VerifyGptEntryArrayCrc (BakEntries, &BakHdr) != SUCCESS) ||
+      (PriHdr.MaxPtCnt != BakHdr.MaxPtCnt) ||
+      (CompareMem (PriEntries, BakEntries, RawEntryBytes) != 0)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Primary and backup GPT entries differ");
+    Status = EFI_VOLUME_CORRUPTED;
+    goto Exit;
+  }
+
+  /* Inspect existing entries. */
+  for (i = 0; i < PriHdr.MaxPtCnt; i++) {
+    CONST UINT8 *Ent = PriEntries + (i * PriHdr.PartEntrySz);
+    CHAR8 Name[40];
+
+    if (IsGptEntryUnused (Ent)) {
+      SeenEmpty = TRUE;
+      continue;
+    }
+    if (SeenEmpty) {
+      HasMidZeroHole = TRUE;
+    }
+    if (ValidCount >= MAX_NUM_PARTITIONS) {
+      SetGptErrMsg (SummaryBuf, SummaryBufSize, "Too many GPT partitions");
+      Status = EFI_UNSUPPORTED;
+      goto Exit;
+    }
+    ValidIndices[ValidCount++] = i;
+    GptEntryNameToAscii (Ent, Name, sizeof (Name));
+    if (AsciiStrCmp (Name, "vbmeta_a") == 0) HasVbmetaA = TRUE;
+    else if (AsciiStrCmp (Name, "xbmeta_a") == 0) HasXbmetaA = TRUE;
+    else if (AsciiStrCmp (Name, "vbmeta_b") == 0) HasVbmetaB = TRUE;
+    else if (AsciiStrCmp (Name, "pvmfw_a") == 0) HasPvmfwA = TRUE;
+    else if (AsciiStrCmp (Name, "pvmfw_b") == 0) HasPvmfwB = TRUE;
+    else if (AsciiStrCmp (Name, "qvmfw_a") == 0) HasQvmfwA = TRUE;
+    else if (AsciiStrCmp (Name, "qvmfw_b") == 0) HasQvmfwB = TRUE;
+    else if (AsciiStrCmp (Name, "dtbo_a") == 0) {
+      SlotAAttrRef = GET_LLWORD_FROM_BYTE (Ent + ATTRIBUTE_FLAG_OFFSET);
+    } else if (AsciiStrCmp (Name, "dtbo_b") == 0) {
+      SlotBAttrRef = GET_LLWORD_FROM_BYTE (Ent + ATTRIBUTE_FLAG_OFFSET);
+    }
+  }
+
+  if (HasVbmetaA) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  "Stock GPT (vbmeta_a present); migration only applies to legacy hole GPT");
+    Status = EFI_UNSUPPORTED;
+    goto Exit;
+  }
+  if (HasXbmetaA && !HasPvmfwA && !HasPvmfwB && !HasMidZeroHole) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  "Already migrated to zero-hole renamed layout (xbmeta_a)");
+    Status = EFI_ALREADY_STARTED;
+    goto Exit;
+  }
+  if (!HasVbmetaB || HasXbmetaA || HasPvmfwA || HasPvmfwB || HasQvmfwA || HasQvmfwB) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  "Unsupported partial GPT state; inspect and fix with gpt_tool.py");
+    Status = EFI_COMPROMISED_DATA;
+    goto Exit;
+  }
+
+  /* Insertion-sort valid indices by StartingLBA ascending. */
+  for (i = 1; i < ValidCount; i++) {
+    UINT32 Key = ValidIndices[i];
+    UINT64 KeyStart = GET_LLWORD_FROM_BYTE (
+        PriEntries + (Key * PriHdr.PartEntrySz) + PARTITION_ENTRY_FIRST_LBA);
+    j = i;
+    while (j > 0) {
+      UINT64 PrevStart = GET_LLWORD_FROM_BYTE (
+          PriEntries + (ValidIndices[j - 1] * PriHdr.PartEntrySz) +
+          PARTITION_ENTRY_FIRST_LBA);
+      if (PrevStart <= KeyStart) {
+        break;
+      }
+      ValidIndices[j] = ValidIndices[j - 1];
+      j--;
+    }
+    ValidIndices[j] = Key;
+  }
+
+  /* Collect unallocated LBA gaps and locate vbmeta_b sorted index. */
+  {
+    UINT64 Cursor = PriHdr.FirstUsableLba;
+    CHAR8  PrevName[40] = "";
+
+    for (i = 0; i < ValidCount; i++) {
+      CONST UINT8 *Ent = PriEntries + (ValidIndices[i] * PriHdr.PartEntrySz);
+      UINT64 FirstLba = GET_LLWORD_FROM_BYTE (Ent + PARTITION_ENTRY_FIRST_LBA);
+      UINT64 LastLba = GET_LLWORD_FROM_BYTE (Ent + PARTITION_ENTRY_LAST_LBA);
+      CHAR8  CurName[40];
+
+      GptEntryNameToAscii (Ent, CurName, sizeof (CurName));
+      if (AsciiStrCmp (CurName, "vbmeta_b") == 0) {
+        VbBSortedPos = (INT32)i;
+      }
+      if ((FirstLba > Cursor) && (GapCount < PABL_MIG_MAX_GAPS)) {
+        Gaps[GapCount].FirstLba = Cursor;
+        Gaps[GapCount].LastLba = FirstLba - 1ULL;
+        Gaps[GapCount].Sectors = FirstLba - Cursor;
+        AsciiStrCpyS (Gaps[GapCount].PrevName, sizeof (Gaps[GapCount].PrevName), PrevName);
+        AsciiStrCpyS (Gaps[GapCount].NextName, sizeof (Gaps[GapCount].NextName), CurName);
+        GapCount++;
+      }
+      if ((LastLba + 1ULL) > Cursor) {
+        Cursor = LastLba + 1ULL;
+      }
+      AsciiStrCpyS (PrevName, sizeof (PrevName), CurName);
+    }
+  }
+
+  if (VbBSortedPos < 0) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Failed locating vbmeta_b in GPT");
+    Status = EFI_NOT_FOUND;
+    goto Exit;
+  }
+
+  /* Step 1: Locate xbmeta_a by pure A/B topological symmetry with vbmeta_b. */
+  {
+    CONST UINT8 *VbEnt = PriEntries + (ValidIndices[VbBSortedPos] * PriHdr.PartEntrySz);
+    UINT64 VbSectors = GET_LLWORD_FROM_BYTE (VbEnt + PARTITION_ENTRY_LAST_LBA) -
+                       GET_LLWORD_FROM_BYTE (VbEnt + PARTITION_ENTRY_FIRST_LBA) + 1ULL;
+    CHAR8 VbPrev[40] = "";
+    CHAR8 VbNext[40] = "";
+    CHAR8 ExpPrev[40] = "";
+    CHAR8 ExpNext[40] = "";
+    UINT32 Matches = 0;
+
+    if (VbBSortedPos > 0) {
+      GptEntryNameToAscii (PriEntries + (ValidIndices[VbBSortedPos - 1] * PriHdr.PartEntrySz),
+                           VbPrev, sizeof (VbPrev));
+      SwapSlotSuffixBToA (VbPrev, ExpPrev, sizeof (ExpPrev));
+    }
+    if ((UINT32)(VbBSortedPos + 1) < ValidCount) {
+      GptEntryNameToAscii (PriEntries + (ValidIndices[VbBSortedPos + 1] * PriHdr.PartEntrySz),
+                           VbNext, sizeof (VbNext));
+      SwapSlotSuffixBToA (VbNext, ExpNext, sizeof (ExpNext));
+    }
+
+    for (i = 0; i < GapCount; i++) {
+      if (Gaps[i].Sectors != VbSectors) {
+        continue;
+      }
+      if ((ExpPrev[0] != '\0') && (AsciiStrCmp (Gaps[i].PrevName, ExpPrev) != 0)) {
+        continue;
+      }
+      if ((ExpNext[0] != '\0') && (AsciiStrCmp (Gaps[i].NextName, ExpNext) != 0)) {
+        continue;
+      }
+      XbGapIdx = (INT32)i;
+      Matches++;
+    }
+    if (Matches != 1U) {
+      SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                    "Unable to uniquely identify vbmeta_a hole via A/B symmetry");
+      Status = EFI_NOT_FOUND;
+      goto Exit;
+    }
+  }
+
+  /* Step 2: Locate optional symmetric (qvmfw_a, qvmfw_b) pair via A/B mirror symmetry. */
+  {
+    INT32  PairA[PABL_MIG_MAX_GAPS];
+    INT32  PairB[PABL_MIG_MAX_GAPS];
+    UINT32 PairCount = 0;
+
+    for (i = 0; i < GapCount; i++) {
+      if ((INT32)i == XbGapIdx) continue;
+      if ((Gaps[i].Sectors * (UINT64)BlkSz) < PABL_MIG_MIN_PVMFW_BYTES) continue;
+      if (!EndsWithSlotSuffixAscii (Gaps[i].PrevName, 'a') ||
+          !EndsWithSlotSuffixAscii (Gaps[i].NextName, 'a')) {
+        continue;
+      }
+      for (j = 0; j < GapCount; j++) {
+        if ((INT32)j == XbGapIdx || (j == i)) continue;
+        if (Gaps[j].Sectors != Gaps[i].Sectors) continue;
+        if (NamesAreAbMirror (Gaps[i].PrevName, Gaps[j].PrevName) &&
+            NamesAreAbMirror (Gaps[i].NextName, Gaps[j].NextName)) {
+          if (PairCount < PABL_MIG_MAX_GAPS) {
+            PairA[PairCount] = (INT32)i;
+            PairB[PairCount] = (INT32)j;
+            PairCount++;
+          }
+        }
+      }
+    }
+
+    if (PairCount == 1U) {
+      QvAGapIdx = PairA[0];
+      QvBGapIdx = PairB[0];
+    } else if (PairCount > 1U) {
+      UINT32 ContentHits = 0;
+      for (i = 0; i < PairCount; i++) {
+        if (GapLooksLikePvmfwPayload (BlockIo, BlkSz, &Gaps[PairA[i]]) ||
+            GapLooksLikePvmfwPayload (BlockIo, BlkSz, &Gaps[PairB[i]])) {
+          QvAGapIdx = PairA[i];
+          QvBGapIdx = PairB[i];
+          ContentHits++;
+        }
+      }
+      if (ContentHits != 1U) {
+        SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                      "Multiple symmetric LUN4 holes found; cannot disambiguate pvmfw");
+        Status = EFI_COMPROMISED_DATA;
+        goto Exit;
+      }
+    }
+  }
+
+  CurSlot = GetCurrentSlotSuffix ();
+  SlotAActive = (StrCmp (CurSlot.Suffix, L"_b") != 0);
+  if (SlotAAttrRef == 0) {
+    SlotAAttrRef = SlotAActive ? 0x007F000000000000ULL : 0x1040000000000000ULL;
+  }
+  if (SlotBAttrRef == 0) {
+    SlotBAttrRef = SlotAActive ? 0x1040000000000000ULL : 0x007F000000000000ULL;
+  }
+
+  /* Build new partition entries (1 for xbmeta_a, +2 when pvmfw pair present). */
+  gBS->SetMem (NewEntries, sizeof (NewEntries), 0);
+  {
+    UINT8 *E = NewEntries[NewCount++];
+    gBS->CopyMem (E, (VOID *)&mPablInactiveTypeGuid, 16U);
+    DeriveDeterministicUuid (RawPrimary + BlkSz + GPT_DISK_GUID_OFFSET,
+                             "xbmeta_a", Gaps[XbGapIdx].FirstLba, 1U, E + 16U);
+    PUT_LONG_LONG (E + PARTITION_ENTRY_FIRST_LBA, Gaps[XbGapIdx].FirstLba);
+    PUT_LONG_LONG (E + PARTITION_ENTRY_LAST_LBA, Gaps[XbGapIdx].LastLba);
+    PUT_LONG_LONG (E + ATTRIBUTE_FLAG_OFFSET, SlotAAttrRef);
+    SetGptEntryAsciiName (E, "xbmeta_a");
+
+    if (InfoCb != NULL) {
+      AsciiSPrint (Msg, sizeof (Msg),
+                   "migrate-gpt: xbmeta_a -> LBA %lu..%lu (%lu sectors, between %a and %a)",
+                   Gaps[XbGapIdx].FirstLba, Gaps[XbGapIdx].LastLba, Gaps[XbGapIdx].Sectors,
+                   Gaps[XbGapIdx].PrevName, Gaps[XbGapIdx].NextName);
+      InfoCb (Msg);
+    }
+  }
+  if ((QvAGapIdx >= 0) && (QvBGapIdx >= 0)) {
+    UINT8 *Ea = NewEntries[NewCount++];
+    UINT8 *Eb = NewEntries[NewCount++];
+    CONST EFI_GUID *GuidA = SlotAActive ? &mPablPvmfwATypeGuid : &mPablPvmfwBTypeGuid;
+    CONST EFI_GUID *GuidB = SlotAActive ? &mPablPvmfwBTypeGuid : &mPablPvmfwATypeGuid;
+
+    gBS->CopyMem (Ea, (VOID *)GuidA, 16U);
+    DeriveDeterministicUuid (RawPrimary + BlkSz + GPT_DISK_GUID_OFFSET,
+                             "qvmfw_a", Gaps[QvAGapIdx].FirstLba, 2U, Ea + 16U);
+    PUT_LONG_LONG (Ea + PARTITION_ENTRY_FIRST_LBA, Gaps[QvAGapIdx].FirstLba);
+    PUT_LONG_LONG (Ea + PARTITION_ENTRY_LAST_LBA, Gaps[QvAGapIdx].LastLba);
+    PUT_LONG_LONG (Ea + ATTRIBUTE_FLAG_OFFSET, SlotAAttrRef);
+    SetGptEntryAsciiName (Ea, "qvmfw_a");
+
+    gBS->CopyMem (Eb, (VOID *)GuidB, 16U);
+    DeriveDeterministicUuid (RawPrimary + BlkSz + GPT_DISK_GUID_OFFSET,
+                             "qvmfw_b", Gaps[QvBGapIdx].FirstLba, 3U, Eb + 16U);
+    PUT_LONG_LONG (Eb + PARTITION_ENTRY_FIRST_LBA, Gaps[QvBGapIdx].FirstLba);
+    PUT_LONG_LONG (Eb + PARTITION_ENTRY_LAST_LBA, Gaps[QvBGapIdx].LastLba);
+    PUT_LONG_LONG (Eb + ATTRIBUTE_FLAG_OFFSET, SlotBAttrRef);
+    SetGptEntryAsciiName (Eb, "qvmfw_b");
+
+    if (InfoCb != NULL) {
+      AsciiSPrint (Msg, sizeof (Msg),
+                   "migrate-gpt: qvmfw_a -> LBA %lu..%lu, qvmfw_b -> LBA %lu..%lu (%lu sectors)",
+                   Gaps[QvAGapIdx].FirstLba, Gaps[QvAGapIdx].LastLba,
+                   Gaps[QvBGapIdx].FirstLba, Gaps[QvBGapIdx].LastLba,
+                   Gaps[QvAGapIdx].Sectors);
+      InfoCb (Msg);
+    }
+  }
+
+  if ((ValidCount + NewCount) > PriHdr.MaxPtCnt) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Not enough free GPT entry slots");
+    Status = EFI_OUT_OF_RESOURCES;
+    goto Exit;
+  }
+
+  if (DryRun) {
+    if (QvAGapIdx >= 0) {
+      AsciiSPrint (Msg, sizeof (Msg),
+                   "dry-run OK: LUN%u would add xbmeta_a + qvmfw_a + qvmfw_b (total=%u parts)",
+                   Lun, ValidCount + NewCount);
+    } else {
+      AsciiSPrint (Msg, sizeof (Msg),
+                   "dry-run OK: LUN%u would add xbmeta_a (no pvmfw; total=%u parts)",
+                   Lun, ValidCount + NewCount);
+    }
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, Msg);
+    Status = EFI_SUCCESS;
+    goto Exit;
+  }
+
+  /* Assemble contiguous BothTotalSz GPT image sorted by StartingLBA ascending. */
+  BothTotalSz = (3U * BlkSz) + (2U * PartEntryArrSz);
+  BothBuf = AllocateZeroPool (BothTotalSz);
+  if (BothBuf == NULL) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize, "Out of memory allocating new GPT");
+    Status = EFI_OUT_OF_RESOURCES;
+    goto Exit;
+  }
+
+  gBS->CopyMem (BothBuf, RawPrimary, BlkSz);
+  gBS->CopyMem (BothBuf + BlkSz, RawPrimary + BlkSz, PriHdr.HeaderSz);
+  gBS->CopyMem (BothBuf + (2U * BlkSz) + (2U * PartEntryArrSz),
+                RawBackup + PartEntryArrSz, BakHdr.HeaderSz);
+
+  {
+    UINT8  *DstPri = BothBuf + (2U * BlkSz);
+    UINT8  *DstBak = DstPri + PartEntryArrSz;
+    UINT32 DstPos = 0;
+    UINT32 CrcVal = 0;
+
+    for (i = 0; i < ValidCount; i++) {
+      gBS->CopyMem (DstPri + (DstPos * PriHdr.PartEntrySz),
+                    PriEntries + (ValidIndices[i] * PriHdr.PartEntrySz),
+                    PARTITION_ENTRY_SIZE);
+      DstPos++;
+    }
+    for (i = 0; i < NewCount; i++) {
+      gBS->CopyMem (DstPri + (DstPos * PriHdr.PartEntrySz),
+                    NewEntries[i], PARTITION_ENTRY_SIZE);
+      DstPos++;
+    }
+    /* Sort all entries by StartingLBA ascending so table matches stock layout with zero holes. */
+    for (i = 1; i < DstPos; i++) {
+      UINT8  KeyEnt[PARTITION_ENTRY_SIZE];
+      UINT64 KeyStart;
+      gBS->CopyMem (KeyEnt, DstPri + (i * PriHdr.PartEntrySz), PARTITION_ENTRY_SIZE);
+      KeyStart = GET_LLWORD_FROM_BYTE (KeyEnt + PARTITION_ENTRY_FIRST_LBA);
+      j = i;
+      while (j > 0) {
+        UINT8  *PrevEnt = DstPri + ((j - 1U) * PriHdr.PartEntrySz);
+        UINT64 PrevStart = GET_LLWORD_FROM_BYTE (PrevEnt + PARTITION_ENTRY_FIRST_LBA);
+        if (PrevStart <= KeyStart) {
+          break;
+        }
+        gBS->CopyMem (DstPri + (j * PriHdr.PartEntrySz), PrevEnt, PARTITION_ENTRY_SIZE);
+        j--;
+      }
+      gBS->CopyMem (DstPri + (j * PriHdr.PartEntrySz), KeyEnt, PARTITION_ENTRY_SIZE);
+    }
+
+    gBS->CopyMem (DstBak, DstPri, RawEntryBytes);
+
+    /* Recompute CRCs before passing to hardened two-phase WriteGpt(). */
+    gBS->CalculateCrc32 (DstPri, RawEntryBytes, &CrcVal);
+    PUT_LONG (BothBuf + BlkSz + PARTITION_CRC_OFFSET, CrcVal);
+    PUT_LONG (BothBuf + (2U * BlkSz) + (2U * PartEntryArrSz) + PARTITION_CRC_OFFSET, CrcVal);
+
+    PUT_LONG (BothBuf + BlkSz + HEADER_CRC_OFFSET, 0);
+    gBS->CalculateCrc32 (BothBuf + BlkSz, PriHdr.HeaderSz, &CrcVal);
+    PUT_LONG (BothBuf + BlkSz + HEADER_CRC_OFFSET, CrcVal);
+
+    PUT_LONG (BothBuf + (2U * BlkSz) + (2U * PartEntryArrSz) + HEADER_CRC_OFFSET, 0);
+    gBS->CalculateCrc32 (BothBuf + (2U * BlkSz) + (2U * PartEntryArrSz),
+                         BakHdr.HeaderSz, &CrcVal);
+    PUT_LONG (BothBuf + (2U * BlkSz) + (2U * PartEntryArrSz) + HEADER_CRC_OFFSET, CrcVal);
+  }
+
+  Status = UpdatePartitionTable (BothBuf, BothTotalSz, (INT32)Lun, Ptable,
+                                 FALSE, FALSE, &Kind, InfoCb,
+                                 ErrMsg, sizeof (ErrMsg));
+  if (EFI_ERROR (Status)) {
+    SetGptErrMsg (SummaryBuf, SummaryBufSize,
+                  (ErrMsg[0] != '\0') ? ErrMsg : "Two-phase GPT write failed");
+    goto Exit;
+  }
+
+  if (QvAGapIdx >= 0) {
+    AsciiSPrint (Msg, sizeof (Msg),
+                 "Migrated LUN%u GPT -> xbmeta_a + qvmfw_a + qvmfw_b (%u parts)",
+                 Lun, ValidCount + NewCount);
+  } else {
+    AsciiSPrint (Msg, sizeof (Msg),
+                 "Migrated LUN%u GPT -> xbmeta_a (%u parts)",
+                 Lun, ValidCount + NewCount);
+  }
+  SetGptErrMsg (SummaryBuf, SummaryBufSize, Msg);
+  Status = EFI_SUCCESS;
+
+Exit:
+  if (BothBuf != NULL) FreePool (BothBuf);
+  if (RawBackup != NULL) FreePool (RawBackup);
+  if (RawPrimary != NULL) FreePool (RawPrimary);
+  return Status;
 }

@@ -66,7 +66,7 @@ void pabld_build_plugin_exec_ctx(pabl_plugin_exec_ctx_t *ctx,
     ctx->budget_ms = budget_ms;
 }
 
-void pabld_resolve_device_and_holes_profile(void)
+void pabld_resolve_device_profile(void)
 {
     char prop_dev[64] = {0};
     pabld_read_android_prop_or_fallback("ro.product.device", prop_dev, sizeof(prop_dev));
@@ -96,29 +96,6 @@ void pabld_resolve_device_and_holes_profile(void)
     } else {
         snprintf(g_cfg.effective_device_key, sizeof(g_cfg.effective_device_key), "%s",
                  g_cfg.device_model);
-    }
-
-    g_cfg.gpt_hole_count = 0;
-    g_cfg.gpt_holes_config_error = 0;
-    g_cfg.gpt_holes_config_err[0] = '\0';
-
-    if (!g_cfg.gpt_holes_spec[0] || strcasecmp(g_cfg.gpt_holes_spec, "auto") == 0) {
-        size_t n = pabl_builtin_gpt_holes_for_device(g_cfg.effective_device_key,
-                                                     g_cfg.gpt_holes, PABL_MAX_GPT_HOLES);
-        if (n == 0 && strcmp(g_cfg.device_model, "unknown") != 0) {
-            n = pabl_builtin_gpt_holes_for_device(g_cfg.device_model,
-                                                  g_cfg.gpt_holes, PABL_MAX_GPT_HOLES);
-        }
-        g_cfg.gpt_hole_count = n;
-    } else {
-        if (pabl_parse_gpt_holes_spec(g_cfg.gpt_holes_spec,
-                                      g_cfg.gpt_holes, PABL_MAX_GPT_HOLES,
-                                      &g_cfg.gpt_hole_count,
-                                      g_cfg.gpt_holes_config_err,
-                                      sizeof(g_cfg.gpt_holes_config_err)) != 0) {
-            g_cfg.gpt_holes_config_error = 1;
-            g_cfg.gpt_hole_count = 0;
-        }
     }
 }
 
@@ -257,7 +234,6 @@ void pabld_set_default_config_values(void)
     snprintf(g_cfg.update_manifest_url, sizeof(g_cfg.update_manifest_url),
              "%s", PABL_DEFAULT_UPDATE_JSON_URL);
     snprintf(g_cfg.device_id, sizeof(g_cfg.device_id), "auto");
-    snprintf(g_cfg.gpt_holes_spec, sizeof(g_cfg.gpt_holes_spec), "auto");
 }
 
 void pabld_load_config_from_path(const char *cfg_path)
@@ -266,7 +242,7 @@ void pabld_load_config_from_path(const char *cfg_path)
 
     FILE *fp = cfg_path ? fopen(cfg_path, "r") : NULL;
     if (!fp) {
-        pabld_resolve_device_and_holes_profile();
+        pabld_resolve_device_profile();
         return;
     }
 
@@ -316,13 +292,10 @@ void pabld_load_config_from_path(const char *cfg_path)
             if (*v) {
                 snprintf(g_cfg.device_id, sizeof(g_cfg.device_id), "%s", v);
             }
-        } else if (strcmp(k, "gpt_holes") == 0) {
-            snprintf(g_cfg.gpt_holes_spec, sizeof(g_cfg.gpt_holes_spec), "%s",
-                     *v ? v : "none");
         }
     }
     fclose(fp);
-    pabld_resolve_device_and_holes_profile();
+    pabld_resolve_device_profile();
 }
 
 void pabld_load_config(void)

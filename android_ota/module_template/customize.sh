@@ -41,11 +41,32 @@ mkdir -p /data/adb/pabl_ota/pinned \
          /data/adb/pabl_ota/stock/slot_a \
          /data/adb/pabl_ota/stock/slot_b \
          /data/adb/pabl_ota/work \
+         /data/adb/pabl_ota/backups \
          /data/adb/pabl_ota/logs \
          /data/adb/pabl_ota/logs/plugins \
          /data/adb/pabl_ota/plugins \
          /data/adb/pabl_ota/plugin_overrides \
          /data/adb/pabl_ota/plugin_data
+
+GPT_MIGRATED=0
+ui_print "- Checking LUN4 GPT layout..."
+MIG_OUT="$("$MODPATH/bin/pabld" migrate-gpt --apply --backup-dir /data/adb/pabl_ota/backups 2>&1)"
+MIG_RC=$?
+if [ "$MIG_RC" -eq 0 ]; then
+    if printf '%s\n' "$MIG_OUT" | grep -q 'SUCCESS on '; then
+        GPT_MIGRATED=1
+        ui_print "- Auto-migrated legacy hole LUN4 GPT -> renamed layout (xbmeta_a / qvmfw):"
+        printf '%s\n' "$MIG_OUT" | while IFS= read -r _ml; do ui_print "  $_ml"; done
+        ui_print "- Backup saved under /data/adb/pabl_ota/backups. Reboot required to activate."
+    else
+        ui_print "- LUN4 GPT already uses zero-hole renamed layout."
+    fi
+elif [ "$MIG_RC" -eq 3 ]; then
+    ui_print "- Stock LUN4 GPT detected (vbmeta_a present); no GPT migration needed."
+else
+    ui_print "! Warning: legacy GPT auto-migration skipped ($MIG_OUT)"
+    ui_print "! If using a legacy hole GPT, run 'pabld migrate-gpt --apply' or 'fastboot oem migrate-gpt' and reboot."
+fi
 
 if [ ! -f /data/adb/pabl_ota/config.conf ]; then
     cat <<'EOF' > /data/adb/pabl_ota/config.conf
@@ -64,10 +85,8 @@ ksud_restore_init_boot=1
 ksud_kmi=auto
 # Update manifest JSON URL checked by the minimal WebUI.
 update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json
-# Device identifier for multi-device update.json matching and built-in GPT hole presets (`auto` uses ro.product.device / ro.product.model).
+# Device identifier for multi-device update.json matching (`auto` uses ro.product.device / ro.product.model).
 device_id=auto
-# LUN4 GPT holes: `auto` (built-in 3-hole presets on mojito/TB522FU, haotian/2410DPN6CC, dada/24129PN74C, and warsaw/M332BF, disabled elsewhere), `none`, `tb522`, `haotian`, `dada`, `warsaw`, or `name:first_lba:num_lbas[:selinux_ctx],...`.
-gpt_holes=auto
 EOF
 elif grep -q '^update_manifest_url=.*raw\.githubusercontent\.com/WASDDestroy/tb522fu-edk2-bootloader/' /data/adb/pabl_ota/config.conf 2>/dev/null; then
     sed -i 's|raw\.githubusercontent\.com/WASDDestroy/tb522fu-edk2-bootloader/|raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/|g' /data/adb/pabl_ota/config.conf
@@ -113,7 +132,9 @@ OLD_MODDIR="/data/adb/modules/pabl_ota_bridge"
 RUN_DIR="/dev/pabl_ota"
 HOT_REASON=""
 
-if [ "${KSU_HAS_HOT_INSTALL:-}" != "true" ]; then
+if [ "$GPT_MIGRATED" -eq 1 ]; then
+    HOT_REASON="LUN4 GPT was migrated to renamed layout; reboot required for kernel partition rescan"
+elif [ "${KSU_HAS_HOT_INSTALL:-}" != "true" ]; then
     HOT_REASON="manager does not support hot install"
 elif [ ! -f "$OLD_MODDIR/module.prop" ]; then
     HOT_REASON="first installation"

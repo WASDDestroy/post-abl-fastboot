@@ -507,7 +507,7 @@ jobs:
               echo "${line}"
             done
             if [ "${HAS_GPT_TOOL}" -eq 1 ]; then
-              echo "- \`gpt_tool.py\`: Standalone Python 3 tool to inspect, verify, repair CRCs, and patch stock LUN4 GPT4 into unified 3-hole layout"
+              echo "- \`gpt_tool.py\`: Standalone Python 3 tool to inspect, verify, repair CRCs, and patch stock LUN4 GPT4 into zero-hole renamed NO_AVB layout (\`xbmeta_a\` / \`qvmfw_a\` / \`qvmfw_b\`)"
             fi
             echo "- \`SHA256SUMS.txt\`: Top-level SHA-256 checksums"
             echo ""

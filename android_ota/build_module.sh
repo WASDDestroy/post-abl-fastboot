@@ -139,7 +139,7 @@ PABLD_SRCS=(
     "$SCRIPT_DIR/src/trailing_boot_host.c"
     "$SCRIPT_DIR/src/misc_hint.c"
     "$SCRIPT_DIR/src/crypto_util.c"
-    "$SCRIPT_DIR/src/lun4_gpt.c"
+    "$SCRIPT_DIR/src/gpt_migrate.c"
     "$SCRIPT_DIR/src/noavb_vbh_capture.c"
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c"
 )
@@ -170,9 +170,11 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     -lz \
     -o "$BUILD_DIR/test_flash_pabl"
 clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
-    "$SCRIPT_DIR/src/test_lun4_gpt.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
-    -o "$BUILD_DIR/test_lun4_gpt"
+    "$SCRIPT_DIR/src/test_gpt_migrate.c" \
+    "$SCRIPT_DIR/src/gpt_migrate.c" \
+    "$SCRIPT_DIR/src/pabld_util.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    -o "$BUILD_DIR/test_gpt_migrate"
 clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     "$SCRIPT_DIR/src/test_noavb_vbh_capture.c" \
@@ -184,7 +186,6 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/test_pabld_util.c" \
     "$SCRIPT_DIR/src/pabld_util.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
     -o "$BUILD_DIR/test_pabld_util"
 clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/test_pabld_config.c" \
@@ -193,7 +194,6 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/plugin_mgr.c" \
     "$SCRIPT_DIR/src/event_bus.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
     -pthread \
     -o "$BUILD_DIR/test_pabld_config"
 clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
@@ -209,7 +209,6 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/test_pabld_baseline"
@@ -230,7 +229,7 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    "$SCRIPT_DIR/src/gpt_migrate.c" \
     "$SCRIPT_DIR/src/noavb_vbh_capture.c" \
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     -pthread -ldl -lz \
@@ -251,7 +250,7 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    "$SCRIPT_DIR/src/gpt_migrate.c" \
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/test_pabld_misc_cli"
@@ -262,7 +261,7 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     -o "$BUILD_DIR/pabld_host"
 "$BUILD_DIR/test_misc_hint"
 "$BUILD_DIR/test_flash_pabl"
-"$BUILD_DIR/test_lun4_gpt"
+"$BUILD_DIR/test_gpt_migrate"
 "$BUILD_DIR/test_noavb_vbh_capture"
 "$BUILD_DIR/test_pabld_util"
 "$BUILD_DIR/test_pabld_config"
@@ -960,7 +959,7 @@ with tempfile.TemporaryDirectory() as td:
 
     # Test wait-ready (ready and timeout when hook missing)
     wr_sock = os.path.join(td, "wr.sock")
-    wr_reply = {"val": "OK hooked=1 pid=4321 global_mount=0 holes_ready=1 loops=5 lun4=/dev/block/sde\n"}
+    wr_reply = {"val": "OK hooked=1 pid=4321 global_mount=0 holes_ready=1 loops=2 lun4=alias-map(3)\n"}
     ev, th, srv = run_mock_unix_server(wr_sock, lambda req: wr_reply["val"] if req == "UE_STATUS" else "ERR\n")
     try:
         r_wr_ok = subprocess.run([
@@ -1010,6 +1009,71 @@ with tempfile.TemporaryDirectory() as td:
     assert r_sd1.returncode == 0 and f"pid={proc.pid}" in r_sd1.stdout, (r_sd1.returncode, r_sd1.stdout, r_sd1.stderr)
     proc.wait(timeout=3)
     assert not os.path.exists(sd_sock) and not os.path.exists(sd_pid_file)
+
+    # End-to-end CLI test for pabld migrate-gpt (--dry-run, --apply, backup, idempotency)
+    import zlib
+    mig_disk = os.path.join(td, "legacy_lun4.img")
+    mig_bdir = os.path.join(td, "mig_backups")
+    os.makedirs(mig_bdir, exist_ok=True)
+    lba_sz = 4096
+    total_lbas = 256
+    parts_legacy = [
+        ("boot_a", 10, 19, b"\x11" * 16, b"\x01" * 16),
+        # hole for vbmeta_a at 20..21
+        ("dtbo_a", 22, 29, b"\x12" * 16, b"\x02" * 16),
+        # hole for pvmfw_a at 30..45 (16 sectors = 64 KiB)
+        ("abl_a", 46, 55, b"\x13" * 16, b"\x03" * 16),
+        ("boot_b", 60, 69, b"\x11" * 16, b"\x11" * 16),
+        ("vbmeta_b", 70, 71, b"\x14" * 16, b"\x14" * 16),
+        ("dtbo_b", 72, 79, b"\x12" * 16, b"\x12" * 16),
+        # hole for pvmfw_b at 80..95 (16 sectors = 64 KiB)
+        ("abl_b", 96, 105, b"\x13" * 16, b"\x13" * 16),
+    ]
+    ent_arr = bytearray(128 * 128)
+    for idx, (nm, fl, ll, tg, ug) in enumerate(parts_legacy):
+        off = idx * 128
+        ent_arr[off:off + 16] = tg
+        ent_arr[off + 16:off + 32] = ug
+        _st.pack_into("<QQQ", ent_arr, off + 32, fl, ll, 0)
+        nm_u16 = nm.encode("utf-16-le")
+        ent_arr[off + 56:off + 56 + len(nm_u16)] = nm_u16
+    ecrc = zlib.crc32(ent_arr) & 0xFFFFFFFF
+    def _mk_gpt_hdr(my_lba, alt_lba, ent_lba):
+        h = bytearray(lba_sz)
+        _st.pack_into("<8sIIIIQQQQ16sQIII", h, 0,
+                      b"EFI PART", 0x00010000, 92, 0, 0,
+                      my_lba, alt_lba, 6, total_lbas - 6,
+                      b"\xAA" * 16, ent_lba, 128, 128, ecrc)
+        hcrc = zlib.crc32(h[:92]) & 0xFFFFFFFF
+        _st.pack_into("<I", h, 16, hcrc)
+        return bytes(h)
+    disk_img = bytearray(total_lbas * lba_sz)
+    disk_img[lba_sz:2 * lba_sz] = _mk_gpt_hdr(1, total_lbas - 1, 2)
+    disk_img[2 * lba_sz:2 * lba_sz + len(ent_arr)] = ent_arr
+    disk_img[(total_lbas - 5) * lba_sz:(total_lbas - 5) * lba_sz + len(ent_arr)] = ent_arr
+    disk_img[(total_lbas - 1) * lba_sz:total_lbas * lba_sz] = _mk_gpt_hdr(total_lbas - 1, 1, total_lbas - 5)
+    with open(mig_disk, "wb") as f:
+        f.write(disk_img)
+
+    r_mdry = subprocess.run([
+        pabld_host, "migrate-gpt", "--dry-run", "--disk", mig_disk, "--json",
+    ], capture_output=True, text=True, check=True)
+    j_mdry = json.loads(r_mdry.stdout)
+    assert j_mdry["ok"] is True and j_mdry["status"] == "needs_migration", j_mdry
+    assert j_mdry["xbmeta_a"] == [20, 21] and j_mdry["qvmfw_a"] == [30, 45] and j_mdry["qvmfw_b"] == [80, 95], j_mdry
+
+    r_mapp = subprocess.run([
+        pabld_host, "migrate-gpt", "--apply", "--disk", mig_disk, "--backup-dir", mig_bdir, "--json",
+    ], capture_output=True, text=True, check=True)
+    j_mapp = json.loads(r_mapp.stdout)
+    assert j_mapp["ok"] is True and j_mapp["status"] == "migrated", j_mapp
+    assert os.path.isfile(j_mapp["backup_main"]) and os.path.isfile(j_mapp["backup_bak"]), j_mapp
+
+    r_mre = subprocess.run([
+        pabld_host, "migrate-gpt", "--apply", "--disk", mig_disk, "--json",
+    ], capture_output=True, text=True, check=True)
+    j_mre = json.loads(r_mre.stdout)
+    assert j_mre["ok"] is True and j_mre["status"] == "already_migrated", j_mre
 
 # Verify module.prop archVer & shell syntax for all module scripts
 mod_prop = open(os.path.join(stage_dir, "module.prop"), encoding="utf-8").read()

@@ -80,10 +80,10 @@ int      pabld_resolve_real_part_dev(const char *part_name, char *out_dev, size_
 void     pabld_resolve_part_selinux_ctx(const char *part_base, int slot, char *out_ctx, size_t out_sz);
 int      pabld_part_exists_on_device(const char *part_base, int active_slot);
 uint64_t pabld_get_slot_partition_size_opt(const char *part_base, int slot);
+int      pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t out_sz);
 int      pabld_resolve_parent_disk_from_part(const char *part_dev, char *out_disk, size_t out_sz);
-int      pabld_resolve_lun4_dev(const pabl_gpt_hole_def_t *holes, size_t hole_count,
-                                char *out_dev, size_t out_sz, uint64_t *out_disk_sz,
-                                char *err, size_t err_sz);
+int      pabld_resolve_lun4_whole_disk(char *out_dev, size_t out_sz, uint64_t *out_disk_sz,
+                                       char *err, size_t err_sz);
 
 void pabld_acquire_wakelock(int acquire);
 void pabld_prepare_block_rw(const char *part_dev, int *out_had_fro, int *out_old_fro, int *out_old_blkro);

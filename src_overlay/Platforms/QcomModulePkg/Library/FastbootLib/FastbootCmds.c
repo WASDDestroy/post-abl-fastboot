@@ -153,7 +153,7 @@ STATIC CONST CHAR16 *CriticalPartitions[] = {
     L"devcfg",  L"ddr",         L"frp",      L"cdt",       L"cmnlib",
     L"cmnlib64", L"keymaster",  L"mdtp",     L"aop",       L"multiimgoem",
     L"secdata", L"imagefv",     L"qupfw",    L"uefisecapp", L"shrm",
-    L"cpucp",   L"storsec",     L"pvmfw",    L"persist",
+    L"cpucp",   L"storsec",     L"pvmfw",    L"qvmfw",     L"persist",
     L"modemst", L"fsg",         L"mibib"};
 
 STATIC BOOLEAN
@@ -5598,6 +5598,60 @@ CmdOemBootWdog (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 }
 
 STATIC VOID
+CmdOemMigrateGpt (CONST CHAR8 *Arg, VOID *Data, UINT32 Sz)
+{
+  CHAR8        ArgBuf[64];
+  CONST CHAR8  *Ptr;
+  BOOLEAN      DryRun = FALSE;
+  CHAR8        Summary[MAX_RSP_SIZE] = "";
+  EFI_STATUS   Status;
+
+  (VOID)Data;
+  (VOID)Sz;
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr != '\0') {
+    if ((AsciiStriCmp (Ptr, "dry-run") == 0) ||
+        (AsciiStriCmp (Ptr, "--dry-run") == 0)) {
+      DryRun = TRUE;
+    } else if ((AsciiStriCmp (Ptr, "apply") != 0) &&
+               (AsciiStriCmp (Ptr, "--apply") != 0)) {
+      FastbootFail ("Usage: fastboot oem migrate-gpt [dry-run|apply]");
+      return;
+    }
+  }
+
+  Status = MigrateLegacyHoleGptToRenamed (DryRun, FastbootGptInfoCallback,
+                                          Summary, sizeof (Summary));
+  if (Status == EFI_ALREADY_STARTED) {
+    FastbootInfo ((Summary[0] != '\0') ? Summary : "Already migrated");
+    FastbootOkay ("");
+    return;
+  }
+  if (EFI_ERROR (Status)) {
+    FastbootFail ((Summary[0] != '\0') ? Summary : "Legacy GPT migration failed");
+    return;
+  }
+
+  if (!DryRun) {
+    Status = ReenumeratePartTable ();
+    if (EFI_ERROR (Status)) {
+      FastbootFail ("GPT written but ReenumeratePartTable failed; reboot to apply");
+      return;
+    }
+    InvalidateSuperPartitionCache ();
+    RefreshTrailingBootVars ();
+    RefreshFastbootTrailingBootInfo ();
+    RefreshFastbootSuperInfo ();
+  }
+
+  if (Summary[0] != '\0') {
+    FastbootInfo (Summary);
+  }
+  FastbootOkay ("");
+}
+
+STATIC VOID
 CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
   DEBUG ((EFI_D_INFO, "Rebooting the device into bootloader mode\n"));
@@ -7055,6 +7109,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem boot-wdog", CmdOemBootWdog},
       {"oem avb2-passthrough", CmdOemAvb2Passthrough},
       {"oem noavb-orange", CmdOemNoAvbOrange},
+      {"oem migrate-gpt", CmdOemMigrateGpt},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif

@@ -28,7 +28,7 @@
 │   ├── build_pakala.sh           # 向后兼容包装脚本（调用 build.sh，支持 BUILD_RM10=1）
 │   ├── generate_update_json.py   # 读取 VERSION、提交计数与镜像 SHA-256 生成 update.json
 │   ├── package_release.py        # 按设备配置整理 dist 发布目录并打包 _intermediates.zip
-│   ├── gpt_tool.py               # LUN4 GPT4 解析、CRC32 校验修复、差异比对与统一三洞修补工具
+│   ├── gpt_tool.py               # LUN4 GPT4 解析、CRC32 校验修复、差异比对与零空洞更名（noavb-rename / restore）工具
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
 │   ├── verify_rebuilt_images.py  # 按设备配置驱动的多维度校验脚本（Core + OEM 能力矩阵 + 硬件补丁）
 │   ├── verify_oem_rot.py         # 在线/离线校验 OEM RoT、FRS devinfo 状态与 KMKD 密钥链
@@ -133,21 +133,22 @@ fastboot flash pabl_fb output/target/product/sm8750/lenovo-tb522/nosb_debug/imag
 fastboot flash raw_boot <stock_boot.img>
 ```
 
-## 4. LUN4 GPT4 解析、修复与统一三洞生成（`gpt_tool.py`）
+## 4. LUN4 GPT4 解析、修复与零空洞更名布局（`gpt_tool.py`）
 
-仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的统一三洞 GPT4（移除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，保留 `vbmeta_b`）；同时也支持直接解析未展开 `last_parti` 的产线原厂 `gpt_main4.bin` 模板：
+仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），不再追踪任何静态预置分区表二进制文件。工具用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的零空洞更名 GPT4（`noavb-rename` 模式：将 `vbmeta_a` 更名为 `xbmeta_a` 并设为非活动 `TypeGUID`，若存在 `pvmfw_a`/`pvmfw_b` 则分别更名为 `qvmfw_a`/`qvmfw_b`；保持连续表项索引与 `vbmeta_b` 不变，彻底规避高通原厂 ABL `PatchGpt` / `UpdatePartitionAttributes` 遇到中间全零空洞时的截断与索引漂移变砖缺陷）；同时也支持 `restore` 模式无损还原为原厂分区名，以及直接解析未展开 `last_parti` 的产线原厂 `gpt_main4.bin` 模板：
 
-- 通过 `--fastboot-both` 可直接生成小米/高通原厂 Fastboot（`fastboot flash partition:4`）原生接受的 45,056 字节紧缩版 `Fastboot_GPT_both4_<A|B>.bin`（消除中段全零空洞，避免原厂 `abl.elf` `PatchGpt` 提前截断破坏 `qupfw_a`，并由 Fastboot 在不擦除 LUN 数据的前提下自动展开 `last_parti`）。
+- 通过 `--fastboot-both` 可直接生成小米/高通原厂 Fastboot（`fastboot flash partition:4`）原生接受的 45,056 字节双端 `Fastboot_GPT_both4_<A|B>.bin`（无中间空洞，可安全通过原厂 Fastboot 在不擦除 LUN 数据的前提下自动展开 `last_parti`）。
 - 通过 `--patch-xml` 可传入高通 `patch4.xml` 或回读 `rawprogram4.xml`（若 XML 含具体数值则自动检测并填充 LUN4 总扇区数；若为带 `NUM_DISK_SECTORS` 符号占位符的产线 `patch4.xml` 且输入尚未展开，工具会自动校验偏移与 CRC 规则兼容性，并一并生成配套 `Both_GPT_backup4_*.bin`、仅含主备表写入项的 `rawprogram4_gpt_<A|B>.xml` 以及仅含 `DISK` 修补项的 `patch4_disk.xml` 供 9008 使用）。
+- 旧版打洞布局用户升级：已使用旧版删去 `vbmeta_a` / `pvmfw_a` / `pvmfw_b` 空洞布局的设备，安装新版 `pabl_ota_bridge.zip` 时会由 `customize.sh` 自动备份原 GPT4 并迁移至零空洞更名布局，也可随时在 Android 执行 `pabld migrate-gpt --apply` 或在 PABL-FB 执行 `fastboot oem migrate-gpt`。
 
 ```powershell
-# 查看分区表概览、CRC 状态、当前活动槽位与关键分区 LBA（支持 main、backup 与 45056B gpt_both）
+# 查看分区表概览、CRC 状态、布局分类（stock / noavb-rename / legacy-hole）、当前活动槽位与关键分区 LBA
 python scripts/gpt_tool.py inspect stock_gpt_main4.bin
 
-# 校验签名、双端 CRC32、LBA 边界、无重叠以及 A/B TypeGUID 一致性
+# 校验签名、双端 CRC32、LBA 边界、无重叠、无中段全零空洞以及 A/B TypeGUID 一致性
 python scripts/gpt_tool.py verify stock_gpt_main4.bin
 
-# 推荐（Xiaomi/Qualcomm 原厂 Fastboot 免 9008 刷写）：生成 45056B 紧缩双端 gpt_both4（按当前活动槽刷入对应 A 或 B）
+# 推荐（Xiaomi/Qualcomm 原厂 Fastboot 免 9008 刷写）：生成 45056B 零空洞更名双端 gpt_both4（按当前活动槽刷入对应 A 或 B）
 python scripts/gpt_tool.py patch gpt_main4_original.bin --both --fastboot-both --out-dir patched_gpt
 fastboot flash partition:4 patched_gpt/Fastboot_GPT_both4_B.bin
 
@@ -156,6 +157,9 @@ python scripts/gpt_tool.py patch gpt_main4_original.bin --both --patch-xml patch
 
 # 若输入为真机已展开的 gpt_main4.bin（或附带 --disk-sectors / 回读 rawprogram4.xml），生成可直接单刷的 main/backup
 python scripts/gpt_tool.py patch stock_gpt_main4.bin --both --with-backup --out-dir patched_gpt
+
+# 将零空洞更名 GPT 无损还原回原厂分区名（xbmeta_a -> vbmeta_a, qvmfw_a/b -> pvmfw_a/b）
+python scripts/gpt_tool.py patch renamed_gpt_main4.bin --mode restore -o restored_stock_gpt_main4.bin
 
 # 仅修复手改分区表后的 CRC32（若为未展开 last_parti 的产线模板可附加 --disk-sectors）
 python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gpt_main4.bin

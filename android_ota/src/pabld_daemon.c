@@ -2,6 +2,7 @@
 #include "pabld_daemon.h"
 #include "common.h"
 #include "event_bus.h"
+#include "gpt_migrate.h"
 #include "pabld_baseline.h"
 #include "pabld_config.h"
 #include "pabld_misc_ops.h"
@@ -395,6 +396,15 @@ static void *client_thread(void *arg)
         const char *msg = "OK\n";
         (void)write(cfd, msg, strlen(msg));
         if (__atomic_exchange_n(&g_boot_completed_fired, 1, __ATOMIC_ACQ_REL) == 0) {
+            if (pabld_detect_runtime_gpt_layout() == PABL_GPT_LAYOUT_LEGACY_HOLE) {
+                char nerr[128] = {0};
+                (void)pabl_send_shell_notification(
+                    "PABL-FB GPT Migration Required",
+                    "Legacy hole GPT detected. Run `pabld migrate-gpt --apply` (or `fastboot oem migrate-gpt`) and reboot to switch to renamed partitions (xbmeta_a/qvmfw).",
+                    "pabl_gpt_migrate",
+                    PABL_NOTIFY_DEFAULT_UID, 1, NULL, nerr, sizeof(nerr));
+                pabld_log_msg("WARN", "Sent boot notification: legacy hole GPT requires migration & reboot");
+            }
             int active_slot = pabld_ota_get_active_slot();
             const pabl_plugin_paths_t *pp = pabld_plugin_paths();
             pabl_plugin_exec_ctx_t bctx;

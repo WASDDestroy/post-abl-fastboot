@@ -11,19 +11,24 @@
 extern "C" {
 #endif
 
-#define MAX_SHADOW_LOOPS 32
-#define MAX_SYMLINK_ENTS 256
+#define MAX_SHADOW_LOOPS   32
+#define MAX_SHADOW_ALIASES 8
+#define MAX_SYMLINK_ENTS   256
 
 typedef struct {
-    char    byname_name[64]; /* e.g. "vbmeta_a", "boot_b", "abl_b" */
+    char    byname_name[64]; /* e.g. "boot_b", "abl_b" */
     int     loop_nr;
     char    loop_dev[64];
     char    backing_path[PATH_MAX];
     char    selinux_ctx[96];
-    int     is_hole;
-    size_t  hole_index;
-    uint8_t init_sha256[32];
 } shadow_loop_t;
+
+typedef struct {
+    char byname_name[64]; /* e.g. "vbmeta_a", "pvmfw_a", "pvmfw_b" */
+    char source_part[64]; /* e.g. "xbmeta_a", "qvmfw_a", "qvmfw_b" */
+    char real_dev[PATH_MAX];
+    char selinux_ctx[96];
+} shadow_alias_t;
 
 typedef struct {
     char name[128];

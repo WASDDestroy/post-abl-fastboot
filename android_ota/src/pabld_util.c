@@ -1206,6 +1206,36 @@ uint64_t pabld_get_slot_partition_size_opt(const char *part_base, int slot)
     return sz;
 }
 
+int pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t out_sz)
+{
+    if (!part_base || !out_disk || out_sz == 0) {
+        return -1;
+    }
+    if (part_base[0] != 's' || part_base[1] != 'd') {
+        return -1;
+    }
+    size_t i = 2;
+    while (part_base[i] >= 'a' && part_base[i] <= 'z') {
+        i++;
+    }
+    if (i <= 2 || part_base[i] == '\0') {
+        return -1;
+    }
+    size_t disk_len = i;
+    while (part_base[i] != '\0') {
+        if (!isdigit((unsigned char)part_base[i])) {
+            return -1;
+        }
+        i++;
+    }
+    if (disk_len >= out_sz) {
+        return -1;
+    }
+    memcpy(out_disk, part_base, disk_len);
+    out_disk[disk_len] = '\0';
+    return 0;
+}
+
 int pabld_resolve_parent_disk_from_part(const char *part_dev, char *out_disk, size_t out_sz)
 {
     if (!part_dev || !part_dev[0] || !out_disk || out_sz == 0) return -1;
@@ -1269,9 +1299,8 @@ int pabld_resolve_parent_disk_from_part(const char *part_dev, char *out_disk, si
     return -1;
 }
 
-int pabld_resolve_lun4_dev(const pabl_gpt_hole_def_t *holes, size_t hole_count,
-                           char *out_dev, size_t out_sz, uint64_t *out_disk_sz,
-                           char *err, size_t err_sz)
+int pabld_resolve_lun4_whole_disk(char *out_dev, size_t out_sz, uint64_t *out_disk_sz,
+                                  char *err, size_t err_sz)
 {
     static const char *const anchors[] = { "vbmeta_b", "boot_a", "boot_b", "abl_a", "abl_b" };
     const size_t num_anchors = sizeof(anchors) / sizeof(anchors[0]);
@@ -1332,13 +1361,14 @@ int pabld_resolve_lun4_dev(const pabl_gpt_hole_def_t *holes, size_t hole_count,
         return -1;
     }
     uint64_t disk_sz = 0;
-    int vrc = pabl_validate_lun4_gpt_holes_fd(fd, resolved_disk,
-                                              holes, hole_count,
-                                              &disk_sz, err, err_sz);
-    close(fd);
-    if (vrc != 0) {
+    if (pabld_get_fd_byte_size(fd, &disk_sz) != 0 || disk_sz < 6ULL * PABL_SECTOR_SIZE) {
+        close(fd);
+        if (err && err_sz > 0) {
+            snprintf(err, err_sz, "cannot query size of %s", resolved_disk);
+        }
         return -1;
     }
+    close(fd);
 
     snprintf(out_dev, out_sz, "%s", resolved_disk);
     if (out_disk_sz) *out_disk_sz = disk_sz;

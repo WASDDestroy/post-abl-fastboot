@@ -1458,13 +1458,18 @@ int pabld_cmd_capture_vbh(int argc, char **argv)
         fprintf(stderr, "capture-vbh: capture failed: %s; invalidated slot %s record\n",
                 cerr[0] ? cerr : "unknown error", pabld_slot_suffix(target_slot));
         (void)pabld_clear_misc_vbh_slot_path(misc_override, target_slot);
+        if (!misc_override) pabld_update_module_prop_description(NULL);
         return 1;
     }
     if (noavb_vbh_store_slot_record(misc_override, &detail.record, 1 /* force */,
                                     cerr, sizeof(cerr)) != 0) {
         fprintf(stderr, "capture-vbh: store failed: %s\n", cerr[0] ? cerr : "unknown error");
         (void)pabld_clear_misc_vbh_slot_path(misc_override, target_slot);
+        if (!misc_override) pabld_update_module_prop_description(NULL);
         return 1;
+    }
+    if (!misc_override) {
+        pabld_update_module_prop_description(NULL);
     }
     char hex[65] = {0};
     pabl_sha256_hex(detail.record.VbhSha256, hex);
@@ -1676,6 +1681,9 @@ int pabld_cmd_sync_vbh(int argc, char **argv)
         st != PABL_NO_AVB_VBH_STATE_VALID) {
         fprintf(stderr, "sync-vbh readback failed: %s\n", err);
         return 1;
+    }
+    if (!misc_override) {
+        pabld_update_module_prop_description(NULL);
     }
 
     if (json_out) {

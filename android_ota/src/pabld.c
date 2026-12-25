@@ -83,6 +83,7 @@ int main(int argc, char **argv)
             if (!custom) {
                 char verr[128] = {0};
                 (void)pabld_sync_noavb_vbh(NULL, NULL, NULL, 2, 0, verr, sizeof(verr));
+                pabld_update_module_prop_description(NULL);
             }
         }
         return rc;

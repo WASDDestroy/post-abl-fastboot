@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "pabld_baseline.h"
 #include "pabld_config.h"
+#include "pabld_misc_ops.h"
 #include "pabld_util.h"
 
 #include <dirent.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -360,8 +362,66 @@ void pabld_inspect_active_boot_state(int slot, int *out_has_pabl, int *out_boot_
     if (out_desc) *out_desc = desc;
 }
 
+int pabld_eval_vbh_badge_ok(int active_slot, const char *migrated_slot_opt,
+                            const void *vbh_store_opt, int store_state,
+                            const char *live_digest, const char *live_verity)
+{
+    if (!vbh_store_opt || store_state != PABL_NO_AVB_VBH_STATE_VALID) {
+        return 0;
+    }
+    const PABL_NO_AVB_VBH_STORE *store = (const PABL_NO_AVB_VBH_STORE *)vbh_store_opt;
+
+    if (migrated_slot_opt && migrated_slot_opt[0]) {
+        int target_slot = -1;
+        if (strcasecmp(migrated_slot_opt, "_a") == 0 || strcasecmp(migrated_slot_opt, "a") == 0) {
+            target_slot = 0;
+        } else if (strcasecmp(migrated_slot_opt, "_b") == 0 || strcasecmp(migrated_slot_opt, "b") == 0) {
+            target_slot = 1;
+        }
+        if (target_slot < 0) return 0;
+        uint16_t pres = (target_slot == 0) ? PABL_NO_AVB_STORE_FLAG_SLOT_A : PABL_NO_AVB_STORE_FLAG_SLOT_B;
+        const PABL_NO_AVB_VBH_SLOT_RECORD *trec = &store->Slots[target_slot];
+        return ((store->Flags & pres) != 0U &&
+                (trec->Flags & PABL_NO_AVB_VBH_FLAG_VALID) != 0U &&
+                (trec->Flags & PABL_NO_AVB_VBH_FLAG_CHAIN_OK) != 0U) ? 1 : 0;
+    }
+
+    if (active_slot != 0 && active_slot != 1) {
+        return 0;
+    }
+    uint16_t pres = (active_slot == 0) ? PABL_NO_AVB_STORE_FLAG_SLOT_A : PABL_NO_AVB_STORE_FLAG_SLOT_B;
+    const PABL_NO_AVB_VBH_SLOT_RECORD *rec = &store->Slots[active_slot];
+    if ((store->Flags & pres) == 0U ||
+        (rec->Flags & PABL_NO_AVB_VBH_FLAG_VALID) == 0U ||
+        (rec->Flags & PABL_NO_AVB_VBH_FLAG_CHAIN_OK) == 0U) {
+        return 0;
+    }
+
+    if ((rec->Flags & PABL_NO_AVB_VBH_FLAG_VER_DISABLED) != 0U) {
+        return 1;
+    }
+
+    char exp_hex[129];
+    if ((rec->Flags & PABL_NO_AVB_VBH_FLAG_SHA512) != 0U) {
+        pabl_sha512_hex(rec->CmdlineDigest, exp_hex);
+    } else {
+        pabl_sha256_hex(rec->CmdlineDigest, exp_hex);
+    }
+    if (!live_digest || !live_digest[0] || strcasecmp(live_digest, exp_hex) != 0) {
+        return 0;
+    }
+
+    const char *exp_verity = ((rec->Flags & PABL_NO_AVB_VBH_FLAG_HT_DISABLED) != 0U)
+                                 ? "disabled"
+                                 : "enforcing";
+    if (!live_verity || !live_verity[0] || strcasecmp(live_verity, exp_verity) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
 void pabld_format_module_prop_description(int slot, int has_pabl, int baseline_ok, int pinned_ok,
-                                          int has_err, const char *err_txt,
+                                          int vbh_ok, int has_err, const char *err_txt,
                                           const char *migrated_slot_opt,
                                           char *out_desc, size_t out_sz)
 {
@@ -369,6 +429,8 @@ void pabld_format_module_prop_description(int slot, int has_pabl, int baseline_o
     const char *prefix = "Allows incremental/full OTA when NO_AVB PABL-FB is present. ";
     const char *ok_emo = "\xE2\x9C\x85";
     const char *no_emo = "\xE2\x9D\x8C";
+    const char *warn_emo = "\xE2\x9A\xA0\xEF\xB8\x8F";
+    const char *vbh_emo = vbh_ok ? ok_emo : warn_emo;
 
     if (has_err) {
         snprintf(out_desc, out_sz, "%s[Status: ERROR %s, %s]",
@@ -377,23 +439,23 @@ void pabld_format_module_prop_description(int slot, int has_pabl, int baseline_o
         snprintf(out_desc, out_sz, "%s[Status: ERROR %s, active boot has no PABL-FB trailing boot]",
                  prefix, no_emo);
     } else if (migrated_slot_opt && migrated_slot_opt[0]) {
-        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s, migrated to %s, reboot ready]",
-                 prefix, ok_emo, ok_emo, migrated_slot_opt);
+        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s | VBHash %s, migrated to %s, reboot ready]",
+                 prefix, ok_emo, ok_emo, vbh_emo, migrated_slot_opt);
     } else if (baseline_ok && pinned_ok) {
-        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s]",
-                 prefix, ok_emo, ok_emo);
+        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s | VBHash %s]",
+                 prefix, ok_emo, ok_emo, vbh_emo);
     } else if (!baseline_ok && pinned_ok) {
         snprintf(out_desc, out_sz,
-                 "%s[Status: Baseline %s | Pinned %s, apply full OTA or init-baseline first]",
-                 prefix, no_emo, ok_emo);
+                 "%s[Status: Baseline %s | Pinned %s | VBHash %s, apply full OTA or init-baseline first]",
+                 prefix, no_emo, ok_emo, vbh_emo);
     } else if (baseline_ok && !pinned_ok) {
         snprintf(out_desc, out_sz,
-                 "%s[Status: Baseline %s | Pinned %s, run capture-pinned first]",
-                 prefix, ok_emo, no_emo);
+                 "%s[Status: Baseline %s | Pinned %s | VBHash %s, run capture-pinned first]",
+                 prefix, ok_emo, no_emo, vbh_emo);
     } else {
         snprintf(out_desc, out_sz,
-                 "%s[Status: Baseline %s | Pinned %s, run capture-pinned & apply full OTA or init-baseline]",
-                 prefix, no_emo, no_emo);
+                 "%s[Status: Baseline %s | Pinned %s | VBHash %s, run capture-pinned & apply full OTA or init-baseline]",
+                 prefix, no_emo, no_emo, vbh_emo);
     }
 }
 
@@ -488,9 +550,23 @@ void pabld_update_module_prop_description(const char *migrated_slot_opt)
         }
     }
 
+    int vbh_ok = 0;
+    {
+        char live_digest[160] = {0}, live_verity[32] = {0};
+        pabld_read_android_prop_or_fallback("ro.boot.vbmeta.digest", live_digest, sizeof(live_digest));
+        pabld_read_android_prop_or_fallback("ro.boot.veritymode", live_verity, sizeof(live_verity));
+        PABL_NO_AVB_VBH_STORE vstore;
+        int vst = PABL_NO_AVB_VBH_STATE_EMPTY;
+        char verr[128] = {0};
+        if (pabld_read_misc_vbh_store_path(NULL, &vstore, &vst, verr, sizeof(verr)) == 0) {
+            vbh_ok = pabld_eval_vbh_badge_ok(slot, migrated_slot_opt, &vstore, vst,
+                                             live_digest, live_verity);
+        }
+    }
+
     char new_desc[512];
     pabld_format_module_prop_description(slot, has_pabl, baseline_ok, pinned_ok,
-                                         has_err, err_txt, migrated_slot_opt,
+                                         vbh_ok, has_err, err_txt, migrated_slot_opt,
                                          new_desc, sizeof(new_desc));
     (void)pabld_rewrite_module_prop_description_file(prop_path, new_desc);
 }

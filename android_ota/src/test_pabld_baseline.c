@@ -153,20 +153,42 @@ int main(void)
     assert(pabld_check_clean_stock_candidate_at(pinned_d, 0, 0, "abl", cand_clean,
                                                 0, 0, err, sizeof(err)) == 0);
 
-    /* 5. module.prop description formatter & atomic file rewriter */
+    /* 5. module.prop description formatter, VBH badge evaluator & atomic file rewriter */
     char desc[512];
-    pabld_format_module_prop_description(0, 1, 1, 1, 1, "boom", NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 1, "boom", NULL, desc, sizeof(desc));
     assert(strstr(desc, "Status: ERROR") != NULL && strstr(desc, "boom") != NULL);
-    pabld_format_module_prop_description(0, 0, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 0, 1, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
     assert(strstr(desc, "active boot has no PABL-FB trailing boot") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 1, 0, NULL, "_b", desc, sizeof(desc));
-    assert(strstr(desc, "migrated to _b, reboot ready") != NULL);
-    pabld_format_module_prop_description(0, 1, 0, 1, 0, NULL, NULL, desc, sizeof(desc));
-    assert(strstr(desc, "apply full OTA or init-baseline first") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
-    assert(strstr(desc, "run capture-pinned first") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
-    assert(strstr(desc, "[Status: Baseline ") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, NULL, "_b", desc, sizeof(desc));
+    assert(strstr(desc, "VBHash \xE2\x9C\x85, migrated to _b, reboot ready") != NULL);
+    pabld_format_module_prop_description(0, 1, 0, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
+    assert(strstr(desc, "VBHash \xE2\x9A\xA0\xEF\xB8\x8F, apply full OTA or init-baseline first") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 0, 1, 0, NULL, NULL, desc, sizeof(desc));
+    assert(strstr(desc, "VBHash \xE2\x9C\x85, run capture-pinned first") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
+    assert(strstr(desc, "[Status: Baseline \xE2\x9C\x85 | Pinned \xE2\x9C\x85 | VBHash \xE2\x9C\x85]") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
+    assert(strstr(desc, "[Status: Baseline \xE2\x9C\x85 | Pinned \xE2\x9C\x85 | VBHash \xE2\x9A\xA0\xEF\xB8\x8F]") != NULL);
+
+    {
+        PABL_NO_AVB_VBH_STORE vst_mock;
+        memset(&vst_mock, 0, sizeof(vst_mock));
+        vst_mock.Flags = PABL_NO_AVB_STORE_FLAG_SLOT_A | PABL_NO_AVB_STORE_FLAG_SLOT_B;
+        vst_mock.Slots[1].Flags = PABL_NO_AVB_VBH_FLAG_VALID | PABL_NO_AVB_VBH_FLAG_CHAIN_OK;
+        memset(vst_mock.Slots[1].CmdlineDigest, 0xAB, 32);
+        char exp_d[65];
+        pabl_sha256_hex(vst_mock.Slots[1].CmdlineDigest, exp_d);
+        assert(pabld_eval_vbh_badge_ok(1, NULL, &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, exp_d, "enforcing") == 1);
+        assert(pabld_eval_vbh_badge_ok(1, NULL, &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, exp_d, "disabled") == 0);
+        assert(pabld_eval_vbh_badge_ok(1, NULL, &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, "0000", "enforcing") == 0);
+        vst_mock.Slots[1].Flags |= PABL_NO_AVB_VBH_FLAG_HT_DISABLED;
+        assert(pabld_eval_vbh_badge_ok(1, NULL, &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, exp_d, "disabled") == 1);
+        vst_mock.Slots[1].Flags &= (uint16_t)~PABL_NO_AVB_VBH_FLAG_CHAIN_OK;
+        assert(pabld_eval_vbh_badge_ok(1, NULL, &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, exp_d, "disabled") == 0);
+        vst_mock.Slots[0].Flags = PABL_NO_AVB_VBH_FLAG_VALID | PABL_NO_AVB_VBH_FLAG_CHAIN_OK;
+        assert(pabld_eval_vbh_badge_ok(1, "_a", &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, "", "") == 1);
+        assert(pabld_eval_vbh_badge_ok(1, "_b", &vst_mock, PABL_NO_AVB_VBH_STATE_VALID, "", "") == 0);
+    }
 
     char prop_f[PATH_MAX];
     snprintf(prop_f, sizeof(prop_f), "%s/module.prop", td);

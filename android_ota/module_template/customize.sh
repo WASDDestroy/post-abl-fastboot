@@ -75,6 +75,7 @@ elif grep -q '^update_manifest_url=.*raw\.githubusercontent\.com/WASDDestroy/tb5
 fi
 
 rm -f /data/adb/pabl_ota/last_error.txt
+"$MODPATH/bin/pabld" sync-vbh >/dev/null 2>&1 || true
 
 ui_print "- Capturing working NO_AVB abl/xbl from active slot into pinned/..."
 if PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabld" capture-pinned; then

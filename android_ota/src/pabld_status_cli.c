@@ -859,9 +859,11 @@ int pabld_cmd_status(void)
                 pabl_sha256_hex(vstore.Slots[slot].CmdlineDigest, vhex);
             }
             int match = (live_digest[0] != '\0' && strcasecmp(live_digest, vhex) == 0);
-            printf("AVB2 VBHash (misc): VALID (slot%s slices=%u size=%u alg=%s live_match=%s verity=%s)\n",
+            int chain_ok = ((vstore.Slots[slot].Flags & PABL_NO_AVB_VBH_FLAG_CHAIN_OK) != 0U) ? 1 : 0;
+            printf("AVB2 VBHash (misc): VALID (slot%s slices=%u size=%u alg=%s chain_ok=%d live_match=%s verity=%s)\n",
                    pabld_slot_suffix(slot), vstore.Slots[slot].SliceCount, vstore.Slots[slot].VbhSize,
                    PablNoAvbAlgHashName(vstore.Slots[slot].AlgorithmType),
+                   chain_ok,
                    match ? "YES" : (live_digest[0] ? "MISMATCH" : "N/A"),
                    live_verity[0] ? live_verity : "unset");
         } else {

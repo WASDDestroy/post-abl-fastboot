@@ -375,6 +375,7 @@ preinit_main(unsigned long *sp)
         if (emrc == 0) {
             sys_umount2("/data/emnt", 2 /* MNT_DETACH */);
         }
+        sys_unlinkat(AT_FDCWD, "/data/fstab.erofs", 0);
         sys_unlinkat(AT_FDCWD, "/data/fstab.raw", 0);
         sys_unlinkat(AT_FDCWD, "/data/s2", 0);
         sys_umount2("/data", 2 /* MNT_DETACH */);

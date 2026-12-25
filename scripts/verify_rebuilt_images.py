@@ -807,8 +807,11 @@ def verify_universal_core(
             b"AVB2 boot blocked: AVB2 Passthrough is OFF",
             b"androidboot.verifiedbootstate=green\x00",
             b"androidboot.verifiedbootstate=orange\x00",
+            b"androidboot.vbmeta.device=PARTUUID=",
             b"androidboot.vbmeta.device_state=locked",
             b"androidboot.vbmeta.digest=",
+            b"androidboot.vbmeta.invalidate_on_error=yes\x00",
+            b"s1-fstab-only\x00",
             b"pabl.erofs\x00",
             b"init.pabl\x00",
             b"/data/s2\x00",
@@ -816,6 +819,8 @@ def verify_universal_core(
             "vbmeta_system_a".encode("utf-16le"),
             b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
         ])
+        if b"InjectMiProductMountEntries" in ll_pe:
+            core_ll_strings.append(b"s1-only(oem-init)\x00")
     else:
         core_ll_strings.extend([
             b"NO_AVB unsupported on this device\x00",
@@ -1803,6 +1808,8 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
     misc_record_marker = b"avb2-misc-record"
     verity_enforcing_marker = b"androidboot.veritymode=enforcing"
     verity_managed_marker = b"androidboot.veritymode.managed=yes"
+    vbmeta_inv_err_marker = b"androidboot.vbmeta.invalidate_on_error=yes"
+    vbmeta_dev_partuuid_marker = b"androidboot.vbmeta.device=PARTUUID="
     static_marker = b"stock-avb-chain-static-first-install"
     invalid_marker = b"captured record is invalid/unreadable; skipping static baseline"
 
@@ -1838,6 +1845,8 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
         misc_record_marker,
         verity_enforcing_marker,
         verity_managed_marker,
+        vbmeta_inv_err_marker,
+        vbmeta_dev_partuuid_marker,
         b"oem-rot-vbh-sha256\x00",
         b"oem-rot-vbh-source\x00",
     ):

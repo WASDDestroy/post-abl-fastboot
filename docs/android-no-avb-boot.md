@@ -24,8 +24,10 @@
 
 为了在不修改磁盘只读分区的前提下维持 `green` / `locked` 状态并使二阶段 `mount_all --early` 正常挂载 `/dataext` 与全部 vendor 分区，Post-ABL Fastboot 在内存中组合一阶段 CPIO 覆写与无依赖的二阶段预初始化钩子：
 
-- 一阶段 `fstab` 去 `avb` 与最小 EROFS 构建：`ShouldStripFirstStageAvb()` 命中缺失 `vbmeta` 槽位（或与 `Is_VERIFIED_BOOT_2()` 对齐，在多槽设备上 `vbmeta_a` 与 `vbmeta` 均不存在、即便 GPT 上仍存在 `vbmeta_b` 的跨槽 NO_AVB 场景）时，`LoadAddrAndDTUpdate()` 在内存中解压 `vendor_boot` ramdisk 的 LZ4 legacy 块，解析 `newc` CPIO 提取 `first_stage_ramdisk/fstab.qcom`，剔除各分区的 `avb` / `avb_keys` 参数并注释带有 `avb` 的裸 `emmc` `first_stage_mount` 占位条目。随后调用 `BuildSingleFileErofsImage()` 在内存中构造仅包含 `/fstab` 的只读 EROFS v1 镜像（`pabl.erofs`），并写入内联扩展属性 `security.selinux = u:object_r:vendor_configs_file:s0`。使用 `erofs` 而非直接绑定 `tmpfs` 文件的原因在于：Linux 6.6 内核 SELinux 对 `tmpfs` 采用 `SECURITY_FS_USE_TRANS`，在 `selinux_setup` 加载策略后会忽略策略前写入的 `security.selinux` 扩展属性并回退为 `u:object_r:tmpfs:s0`；而内核内置的 `erofs` 采用 `fs_use_xattr`，可原生保留 `u:object_r:vendor_configs_file:s0` 安全上下文。
-- 一阶段 `init` 入口改写与兼容布局：`DecompressInitRamdiskCpio()` 与 `ScanCpioLastFile()` 从 `init_boot` 解压扫描现有 `init` 与 `init.real`，`PatchFirstStageInitExecv()` 将二阶段入口字面量 `"/system/bin/init"` 替换为 `"/data/s2"`：
+- 一阶段 `fstab` 去 `avb` 与按需最小 EROFS 构建：`ShouldStripFirstStageAvb()` 命中缺失 `vbmeta` 槽位（或与 `Is_VERIFIED_BOOT_2()` 对齐，在多槽设备上 `vbmeta_a` 与 `vbmeta` 均不存在、即便 GPT 上仍存在 `vbmeta_b` 的跨槽 NO_AVB 场景）时，`LoadAddrAndDTUpdate()` 在内存中解压 `vendor_boot` ramdisk 的 LZ4 legacy 块，解析 `newc` CPIO 提取 `first_stage_ramdisk/fstab.qcom`，剔除各分区的 `avb` / `avb_keys` 参数并注释带有 `avb` 的裸 `emmc` `first_stage_mount` 占位条目，同时统计非 `first_stage_mount` 且非 `emmc` 的二阶段 `avb` 条目数（`SecondStagePatched`）：
+  - 二阶段无 `avb` 条目的机型（`SecondStagePatched == 0`，如小米 HyperOS 全系机型，其 `fstab.qcom` 中所有 `avb` 条目均带 `first_stage_mount`，AOSP `fs_mgr_mount_all()` 在二阶段 `mount_all --early/--late` 中会直接跳过）：固件仅在内存 CPIO 中覆盖 `first_stage_ramdisk/fstab.<suffix>` 并按需对一阶段 `init` / `init.real` 原地应用 `OemPlatformPatchFirstStageInit()`（`s1-only(oem-init)` / `s1-only(ksu-oem)` / `s1-fstab-only`），完全不注入 `no_avb_preinit` 与 `pabl.erofs`。一阶段 `SwitchRoot("/system")` 后内存 ramdisk 自动销毁，二阶段与整个用户态（即使在未安装 `pabl_ota_bridge` 的纯无 Root 环境下）全程直接读取底层 `dm-*` 上原封不动的原厂 `/vendor/etc/fstab.qcom`，不产生任何 `loop29` 或 `/data/lb` 挂载痕迹。
+  - 二阶段含 `avb` 条目的机型（`SecondStagePatched > 0`，如联想 TB522FU 存在不带 `first_stage_mount` 且带 `avb=vbmeta` 的 `/dataext`）：调用 `BuildSingleFileErofsImage()` 在内存中构造仅包含 `/fstab` 的只读 EROFS v1 镜像（`pabl.erofs`），并写入内联扩展属性 `security.selinux = u:object_r:vendor_configs_file:s0`。使用 `erofs` 而非直接绑定 `tmpfs` 文件的原因在于：Linux 6.6 内核 SELinux 对 `tmpfs` 采用 `SECURITY_FS_USE_TRANS`，在 `selinux_setup` 加载策略后会忽略策略前写入的 `security.selinux` 扩展属性并回退为 `u:object_r:tmpfs:s0`；而内核内置的 `erofs` 采用 `fs_use_xattr`，可原生保留 `u:object_r:vendor_configs_file:s0` 安全上下文。
+- 一阶段 `init` 入口改写与兼容布局（仅 `SecondStagePatched > 0` 时启用二阶段串接）：`DecompressInitRamdiskCpio()` 与 `ScanCpioLastFile()` 从 `init_boot` 解压扫描现有 `init` 与 `init.real`，在 `SecondStagePatched > 0` 时由 `PatchFirstStageInitExecv()` 将二阶段入口字面量 `"/system/bin/init"` 替换为 `"/data/s2"`：
   - 原厂或 GKI 布局（`stock-or-gki`）：将原 `init` 改写后另存为 `init.pabl`，由静态编译的预初始化程序占据 `/init`。
   - KernelSU LKM 布局（`ksu-lkm`）：若 ramdisk 中同时存在 `init`（KernelSU 加载器）与 `init.real`（原厂一阶段 `init`），则保持 `init` 另存为 `init.pabl`、仅对 `init.real` 原地改写 `"/data/s2"`，保留 LKM 自身的一阶段接管逻辑。
 - 两阶段预初始化助手机制：`scripts/no_avb_preinit.c` 通过 `scripts/build_pakala.sh` 以独立无库（`-nostdlib -static -fno-pie -no-pie`）方式编译为 AArch64 ELF 并嵌入 `NoAvbPreInitBlob.h`：
@@ -62,12 +64,14 @@ PABL-FB UEFI 与 `android_ota` 现已在所有 `PcdPablNoAvbSupported == TRUE` �
 
 - `androidboot.verifiedbootstate=green`（真实 ORANGE 模式为 `orange`）
 - `androidboot.keymaster=1`
-- `androidboot.vbmeta.device_state=locked`（真实 ORANGE 模式为 `unlocked`）
+- `androidboot.vbmeta.device=PARTUUID=<guid>`（优先取当前槽位 `vbmeta_<slot>` 的 GPT `UniquePartitionGUID` 全小写格式；当 `vbmeta_<slot>` 从 GPT 移除时按 `avb_sub_cmdline(using_boot_for_vbmeta=true)` 规范回退取 `boot_<slot>` 的 `UniquePartitionGUID`）
 - `androidboot.vbmeta.avb_version=1.2`
-- `androidboot.veritymode=enforcing`（顶层置位 `HASHTREE_DISABLED` 时为 `disabled`；因一/二阶段 `fstab` 已在内存中剥离 `avb` 挂载标志，上报 `enforcing` 不会触发 `libfs_avb` 挂载报错，同时使 `ro.boot.veritymode` 与原厂一致）
-- `androidboot.veritymode.managed=yes`
+- `androidboot.vbmeta.device_state=locked`（真实 ORANGE 模式为 `unlocked`）
 - `androidboot.vbmeta.hash_alg=sha256`（或 `sha512`，随顶层 `vbmeta` 算法自动切换）
 - `androidboot.vbmeta.size` 与 `androidboot.vbmeta.digest`（由 `GetNoAvbProvisionedVbmetaInfo()` 填充整链总字节数与严格全小写 `0-9a-f` 的 64/128 位十六进制摘要，与 AOSP `avb_bin2hex()` 完全一致；同时在非 Recovery 启动时预先滤除 `vendor_boot` 与 `StockABL` 中的陈旧 `androidboot.force_normal_boot=0` 并写入 `androidboot.force_normal_boot=1`，且不再向 `bootconfig` / `cmdline` 注入任何自定义 `androidboot.pabl_fb.*` 属性）
+- `androidboot.vbmeta.invalidate_on_error=yes`（当顶层未置位 `HASHTREE_DISABLED`、即解析为 `AVB_HASHTREE_ERROR_MODE_RESTART_AND_INVALIDATE` 时按 `avb_append_options()` 规范一并输出）
+- `androidboot.veritymode=enforcing`（顶层置位 `HASHTREE_DISABLED` 时为 `disabled`；因一阶段及需要覆写的二阶段 `fstab` 已剥离 `avb` 挂载标志，上报 `enforcing` 不会触发 `libfs_avb` 挂载报错，同时使 `ro.boot.veritymode` 与原厂一致）
+- `androidboot.veritymode.managed=yes`
 
 在真机上，二阶段 `/vendor/etc/fstab.qcom` 会通过只读 EROFS bind mount 生效，保留 `u:object_r:vendor_configs_file:s0` 标签且已剥离 `/dataext` 上的 `avb=vbmeta`，因此 `/dataext`、`/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs`、`/mnt/vendor/spunvm` 以及 `/data` FBE 分区均可正常挂载并进入完整系统。
 

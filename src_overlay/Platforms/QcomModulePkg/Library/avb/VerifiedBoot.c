@@ -74,9 +74,11 @@ typedef struct {
 #pragma pack()
 
 #define PABL_PARTITION_INFO_TYPE_GPT 2U
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
 STATIC EFI_GUID mPablPartitionInfoProtocolGuid = {
   0x8cf2f62c, 0xbc9b, 0x4821, { 0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0 }
 };
+#endif
 
 STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
 STATIC CONST CHAR8 *VerifiedState = " androidboot.verifiedbootstate=";
@@ -1583,6 +1585,7 @@ InspectNoAvbOemRot (
   return EFI_SUCCESS;
 }
 
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
 /*
  * Locate the misc GPT partition from UEFI protocols. AvbLib is a BASE library,
  * so it cannot call BootLib's static GetBlkIOHandles helper directly.
@@ -1726,6 +1729,7 @@ ReadNoAvbStockVbhRecord (
   }
   return NOAVB_VBH_REC_VALID;
 }
+#endif
 
 STATIC VOID
 ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
@@ -1744,11 +1748,13 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   BOOLEAN      FromOemPartition = FALSE;
   BOOLEAN      BootPkMatchesOem = FALSE;
   BOOLEAN      UseStockVbhBaseline = FALSE;
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
   BOOLEAN      UseDynamicStockVbh = FALSE;
   PABL_NO_AVB_VBH_RECORD DynamicRecord;
   NOAVB_VBH_REC_STATUS   DynamicStatus = NOAVB_VBH_REC_NONE;
   Slot         CurrentSlot;
   UINT8        CurrentSlotIndex = 0xFF;
+#endif
   BOOLEAN      UseRealOrange = IsNoAvbRealOrangeActive ();
   UINT8        *OemPkBuf = NULL;
   UINT8        *BootPkBuf = NULL;
@@ -1769,8 +1775,10 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   EFI_STATUS   VbhStatus;
 
   ZeroMem (&Data, sizeof (Data));
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
   ZeroMem (&DynamicRecord, sizeof (DynamicRecord));
   ZeroMem (&CurrentSlot, sizeof (CurrentSlot));
+#endif
   ZeroMem (VbhDigest, sizeof (VbhDigest));
   ZeroMem (OemPkSha256, sizeof (OemPkSha256));
   ZeroMem (BootPkSha256, sizeof (BootPkSha256));

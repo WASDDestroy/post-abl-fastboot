@@ -29723,7 +29723,7 @@
 +}
 --- a/QcomModulePkg/Library/avb/VerifiedBoot.c
 +++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
-@@ -39,10 +39,44 @@
+@@ -39,10 +39,46 @@
  #include "KeymasterClient.h"
  #include "libavb/libavb.h"
  #include <FastbootLib/FastbootCmds.h>
@@ -29762,13 +29762,15 @@
 +#pragma pack()
 +
 +#define PABL_PARTITION_INFO_TYPE_GPT 2U
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +STATIC EFI_GUID mPablPartitionInfoProtocolGuid = {
 +  0x8cf2f62c, 0xbc9b, 0x4821, { 0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0 }
 +};
++#endif
  
  STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
  STATIC CONST CHAR8 *VerifiedState = " androidboot.verifiedbootstate=";
-@@ -94,33 +128,26 @@
+@@ -94,33 +130,26 @@
    AvbSlotVerifyData *SlotData;
  } VB2Data;
  
@@ -29809,7 +29811,7 @@
  
  UINT32
  GetAVBVersion ()
-@@ -142,6 +169,54 @@
+@@ -142,6 +171,54 @@
    return (GetAVBVersion () > NO_AVB);
  }
  
@@ -29864,7 +29866,7 @@
  STATIC EFI_STATUS
  AppendVBCmdLine (BootInfo *Info, CONST CHAR8 *Src)
  {
-@@ -172,7 +247,8 @@
+@@ -172,7 +249,8 @@
  
  STATIC EFI_STATUS
  NoAVBLoadReqImage (BootInfo *Info, VOID **DtboImage,
@@ -29874,7 +29876,7 @@
  {
    EFI_STATUS Status = EFI_SUCCESS;
    Slot CurrentSlot = {{0}};
-@@ -219,7 +295,7 @@
+@@ -219,7 +297,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
@@ -29883,7 +29885,7 @@
  
    AvbStatus = Ops->get_size_of_partition (Ops,
                                            AsciiPname,
-@@ -242,10 +318,16 @@
+@@ -242,10 +320,16 @@
    DEBUG ((EFI_D_VERBOSE, "VB: Trying to allocate memory "
                           "for DTBO: 0x%x\n", PartSize));
    *DtboSize = (UINT32) PartSize;
@@ -29902,7 +29904,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
-@@ -345,7 +427,7 @@
+@@ -345,7 +429,7 @@
  
    /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
     * as if we loaded from the boot partition */
@@ -29911,7 +29913,7 @@
    return Status;
  }
  
-@@ -353,7 +435,7 @@
+@@ -353,7 +437,7 @@
    Load Partition Boot image if the boot image is v3
  **/
  STATIC EFI_STATUS
@@ -29920,7 +29922,7 @@
  {
    EFI_STATUS Status;
    CHAR16 Pname[MAX_GPT_NAME_SIZE];
-@@ -362,7 +444,7 @@
+@@ -362,7 +446,7 @@
    Status = NoAVBLoadReqImage (Info,
             (VOID **)&(Info->Images[ImgIdx].ImageBuffer),
             (UINT32 *)&(Info->Images[ImgIdx].ImageSize),
@@ -29929,7 +29931,7 @@
    if (Status == EFI_NO_MEDIA) {
        DEBUG ((EFI_D_INFO, "No %s partition is found, Skipping\n", PartName));
        if (Info->Images[ImgIdx].ImageBuffer != NULL) {
-@@ -385,7 +467,7 @@
+@@ -385,7 +469,7 @@
      goto Err;
    }
  
@@ -29938,7 +29940,7 @@
    Info-> NumLoadedImages++;
  
    return EFI_SUCCESS;
-@@ -435,6 +517,47 @@
+@@ -435,6 +519,47 @@
  }
  
  
@@ -29986,7 +29988,7 @@
  STATIC EFI_STATUS
  LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
  {
-@@ -469,6 +592,9 @@
+@@ -469,6 +594,9 @@
    if (BootImageLoaded) {
      ImageHdrBuffer = Info->Images[0].ImageBuffer;
      ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
@@ -29996,7 +29998,7 @@
    } else {
      Status = LoadImageHeader (Info->Pname, &ImageHdrBuffer, &ImageHdrSize);
      if (Status != EFI_SUCCESS ||
-@@ -537,7 +663,7 @@
+@@ -537,7 +665,7 @@
        Status = EFI_OUT_OF_RESOURCES;
        goto ErrImg;
      }
@@ -30005,7 +30007,7 @@
      Info->NumLoadedImages = 1;
    }
  
-@@ -545,7 +671,11 @@
+@@ -545,7 +673,11 @@
  
  SkipImageVerification:
    if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE) {
@@ -30018,7 +30020,7 @@
      if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
                 "ERROR: Failed to load vendor_boot Image : %r\n", Status));
-@@ -554,7 +684,7 @@
+@@ -554,7 +686,7 @@
  
      if (BootIntoRecovery &&
          IsRecoveryHasNoKernel ()) {
@@ -30027,7 +30029,7 @@
  
        if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
-@@ -566,7 +696,10 @@
+@@ -566,7 +698,10 @@
  
    if ((Info->HasBootInitRamdisk) &&
       (Info->HeaderVersion >= BOOT_HEADER_VERSION_FOUR)) {
@@ -30039,7 +30041,7 @@
      if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
                 "ERROR: Failed to load init boot Image : %r\n", Status));
-@@ -630,11 +763,18 @@
+@@ -630,11 +765,18 @@
      return Status;
    }
  
@@ -30063,7 +30065,7 @@
    if (Status == EFI_NO_MEDIA) {
        DEBUG ((EFI_D_INFO, "No dtbo partition is found, Skip dtbo\n"));
        if (Info->Images[*ImgIdx].ImageBuffer != NULL) {
-@@ -653,7 +793,7 @@
+@@ -653,7 +795,7 @@
        goto Err;
      }
  
@@ -30072,7 +30074,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +834,1254 @@
+@@ -694,15 +836,1260 @@
    return Status;
  }
  
@@ -30825,6 +30827,7 @@
 +  return EFI_SUCCESS;
 +}
 +
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +/*
 + * Locate the misc GPT partition from UEFI protocols. AvbLib is a BASE library,
 + * so it cannot call BootLib's static GetBlkIOHandles helper directly.
@@ -30968,6 +30971,7 @@
 +  }
 +  return NOAVB_VBH_REC_VALID;
 +}
++#endif
 +
 +STATIC VOID
 +ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
@@ -30986,11 +30990,13 @@
 +  BOOLEAN      FromOemPartition = FALSE;
 +  BOOLEAN      BootPkMatchesOem = FALSE;
 +  BOOLEAN      UseStockVbhBaseline = FALSE;
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +  BOOLEAN      UseDynamicStockVbh = FALSE;
 +  PABL_NO_AVB_VBH_RECORD DynamicRecord;
 +  NOAVB_VBH_REC_STATUS   DynamicStatus = NOAVB_VBH_REC_NONE;
 +  Slot         CurrentSlot;
 +  UINT8        CurrentSlotIndex = 0xFF;
++#endif
 +  BOOLEAN      UseRealOrange = IsNoAvbRealOrangeActive ();
 +  UINT8        *OemPkBuf = NULL;
 +  UINT8        *BootPkBuf = NULL;
@@ -31011,8 +31017,10 @@
 +  EFI_STATUS   VbhStatus;
 +
 +  ZeroMem (&Data, sizeof (Data));
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +  ZeroMem (&DynamicRecord, sizeof (DynamicRecord));
 +  ZeroMem (&CurrentSlot, sizeof (CurrentSlot));
++#endif
 +  ZeroMem (VbhDigest, sizeof (VbhDigest));
 +  ZeroMem (OemPkSha256, sizeof (OemPkSha256));
 +  ZeroMem (BootPkSha256, sizeof (BootPkSha256));
@@ -31327,7 +31335,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +2132,7 @@
+@@ -753,7 +2140,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -31336,7 +31344,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1347,6 +2726,7 @@
+@@ -1347,6 +2734,7 @@
  
  
  STATIC EFI_STATUS
@@ -31344,7 +31352,7 @@
  LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
                          BOOLEAN SetRotAndBootStateAndVBH
  #ifndef USE_DUMMY_BCC
-@@ -1410,7 +2790,7 @@
+@@ -1410,7 +2798,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {
@@ -31353,7 +31361,7 @@
      if ((MAX_SLOT_SUFFIX_SZ + 1) > AsciiStrLen (PnameAscii)) {
        DEBUG ((EFI_D_ERROR, "ERROR: Can not determine slot suffix\n"));
        Status = EFI_INVALID_PARAMETER;
-@@ -2084,20 +3464,23 @@
+@@ -2084,20 +3472,23 @@
    }
  
    /* check early if recovery exists and has a kernel size */
@@ -31387,7 +31395,7 @@
  
    Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"init_boot",
                                       &InitBootHdr,
-@@ -2106,13 +3489,15 @@
+@@ -2106,13 +3497,15 @@
    /* check early if init_boot exists */
    if (!Status &&
        InitBootHdrSz) {
@@ -31409,7 +31417,7 @@
      }
    }
  
-@@ -2130,22 +3515,24 @@
+@@ -2130,22 +3523,24 @@
    Info->PvmFwSizeActual = 0;
  
  #ifdef PVMFW_BCC
@@ -31448,7 +31456,7 @@
    }
  #endif
  
-@@ -2220,18 +3607,26 @@
+@@ -2220,18 +3615,26 @@
    /* Load and Authenticate */
    switch (AVBVersion) {
    case NO_AVB:

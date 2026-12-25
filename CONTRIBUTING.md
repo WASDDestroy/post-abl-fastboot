@@ -60,8 +60,8 @@
 1. **纯 LF 换行符**：所有文本文件（`.c`、`.h`、`.cpp`、`.inc`、`.dsc`、`.fdf`、`.dec`、`.inf`、`.py`、`.sh`、`.md`、`.json`、`.html`、`.js`、`.svg` 等）必须保持纯 LF（`\n`）换行，严禁引入 CRLF（`\r\n`）。
 2. **原创源码文件头标识**：本项目原创的新增源码文件如需标注许可头，请使用 `SPDX-License-Identifier: LicenseRef-PABL-FB-NonCommercial`（切勿误贴 `BSD-2-Clause-Patent` 或 `MIT`）。
 3. **勿手改或提交构建期自动生成文件**：以下文件由构建流程自动生成，请修改其上游源文件而非直接编辑生成结果：
-   - 仓库内受控生成文件：`PablI18nIds.h` / `PablI18nData.h`（源：`src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json`）、`NoAvbStockVbh.h`（源：`config/devices/<soc>/<device>.json`）
-   - 构建期未跟踪产物（已列入 `.gitignore`，严禁强制提交）：`NoAvbPreInitBlob.h`（源：`scripts/no_avb_preinit.c`）、`FastbootVersionInfo.h`（源：`VERSION` 与 Git 提交信息）、`src_overlay/patches/qcom_fastboot_esp_menu.patch`（`EXPORT_PATCH=1` 时按需导出）
+   - 仓库内受控生成文件：`PablI18nIds.h` / `PablI18nData.h`（源：`src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json`）
+   - 构建期未跟踪产物（已列入 `.gitignore`，严禁强制提交）：`NoAvbPreInitBlob.h`（源：`scripts/no_avb_preinit.c`）、`FastbootVersionInfo.h`（源：`VERSION` 与 Git 提交信息）、`NoAvbStockVbh.h`（源：`config/devices/<soc>/<device>.json`）、`src_overlay/patches/qcom_fastboot_esp_menu.patch`（`EXPORT_PATCH=1` 时按需导出）
 4. **关键安全不变量**：
    - `DeviceInfoInit` 的初始化回退必须保持只读，严禁改为写分区（`WRITE_CONFIG`）；
    - 未经针对目标固件版本逆向验证前，严禁跨版本直接套用 PMIC / SPMI / 电量计 / 充电驱动的二进制补丁偏移；

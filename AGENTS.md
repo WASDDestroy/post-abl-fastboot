@@ -27,6 +27,7 @@
 
 - `scripts/no_avb_preinit.c` -> 在 WSL2 编译为 `$WORK_DIR/no_avb_preinit.elf` 与 `$WORK_DIR/NoAvbPreInitBlob.h.tmp` -> 直接写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h`（不回写 Windows `src_overlay/`，已在 `.gitignore` 中忽略）。
 - `VERSION` + Git 提交计数/SHA -> 生成 `$WORK_DIR/FastbootVersionInfo.h.tmp` -> 直接写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h`（不回写 Windows `src_overlay/`，已在 `.gitignore` 中忽略；宿主机 Fastboot UI 模拟器会在 `tools/fastboot_ui_sim/build/gen_include/` 中自动生成独立副本）。
+- `config/devices/<soc>/<device>.json`（可选 `no_avb_vbh`）-> `scripts/gen_noavb_vbh_header.py` 生成 `$WORK_DIR/NoAvbStockVbh.h.tmp` -> 直接写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h`（不回写 Windows `src_overlay/`，已在 `.gitignore` 中忽略）。
 - `src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json` -> `scripts/gen_pabl_i18n.py` 生成 `src_overlay/Platforms/QcomModulePkg/Include/Library/PablI18nIds.h` 与 `src_overlay/Platforms/QcomModulePkg/Library/PablI18nLib/PablI18nData.h` -> 随 `src_overlay/` 同步入 `$WORK_DIR/mu_aloha_platforms/`。
 
 **例外（不进入 `$WORK_DIR` 且不纳入 Git 跟踪）**：`src_overlay/patches/` 已加入 `.gitignore` 并在同步时被 `--exclude=patches` 排除；[scripts/build.sh](scripts/build.sh) 步骤 `[2/6]` 默认跳过导出（`EXPORT_PATCH=0`），仅在手动指定 `EXPORT_PATCH=1` 时对比 `$WORK_DIR/clo_abl_edk2/QcomModulePkg` 与 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg` 反向导出至 `src_overlay/patches/qcom_fastboot_esp_menu.patch`。
@@ -35,7 +36,7 @@
 
 - `$WORK_DIR/mu_aloha_platforms/`（锁定上游提交 `14ef986c8dd29dd82ef3067a1ebaa9cdd02450c1`、EDK2 子模块、`BootShim/`、`Build/<Pkg>/`）
 - `$WORK_DIR/clo_abl_edk2/`（锁定 CLO ABL 标签 `KERNEL.PLATFORM.4.0.r1-15000-kernel.0` / 提交 `c63d5920b04d93c182adeb764d8befa796406ae6`）
-- `$WORK_DIR/mu_libufdt/`、`$WORK_DIR/venv/`、`$WORK_DIR/.nuget/packages/`、`$WORK_DIR/bin/nuget(.exe)` 及临时文件（`no_avb_preinit.elf`、`NoAvbPreInitBlob.h.tmp`、`FastbootVersionInfo.h.tmp`）
+- `$WORK_DIR/mu_libufdt/`、`$WORK_DIR/venv/`、`$WORK_DIR/.nuget/packages/`、`$WORK_DIR/bin/nuget(.exe)` 及临时文件（`no_avb_preinit.elf`、`NoAvbPreInitBlob.h.tmp`、`FastbootVersionInfo.h.tmp`、`NoAvbStockVbh.h.tmp`）
 - `/home/user/ndk/android-ndk-r29/`（WSL2 侧 Android NDK）
 
 ### 1.3 留在 Windows 主仓库、不拷贝进 `$WORK_DIR` ext4 的文件与目录
@@ -60,7 +61,7 @@
      ```
 
 2. **源码修改与核心约束（Windows 主仓库侧）**
-   - 固件、平台、Fastboot UI 与多语言修改集中在 `src_overlay/`（改 `pabl_i18n.json`、`scripts/no_avb_preinit.c`、`VERSION`，勿手改自动生成的 `PablI18nIds.h`、`PablI18nData.h`、`NoAvbStockVbh.h`；`NoAvbPreInitBlob.h`、`FastbootVersionInfo.h` 与 `src_overlay/patches/` 为构建期未跟踪产物，严禁重新加入 Git 跟踪）。
+   - 固件、平台、Fastboot UI 与多语言修改集中在 `src_overlay/`（改 `pabl_i18n.json`、`scripts/no_avb_preinit.c`、`VERSION`，勿手改自动生成的 `PablI18nIds.h`、`PablI18nData.h`；`NoAvbPreInitBlob.h`、`FastbootVersionInfo.h`、`NoAvbStockVbh.h` 与 `src_overlay/patches/` 为构建期未跟踪产物，严禁重新加入 Git 跟踪）。
    - 多机型声明式配置修改在 `config/devices/<soc>/<device>.json`。
    - Android OTA Bridge 守护进程、钩子与 WebUI 修改在 `android_ota/`。
    - 所有文本文件（`.c`、`.h`、`.cpp`、`.inc`、`.dsc`、`.fdf`、`.dec`、`.inf`、`.py`、`.sh`、`.md`、`.json`、`.html`、`.js`、`.svg`、`.prop`、`.rule` 等）**必须保持纯 LF（`\n`）换行**；在 Windows 侧编辑后如有 CRLF 风险，需在 WSL2 中执行 `sed -i 's/\r$//'` 去回车。
@@ -101,7 +102,7 @@
        wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
        ```
 
-     - [scripts/build.sh](scripts/build.sh) 自动串联的完整阶段：`[0/6]` 上游提交校验 -> `[0.5/6]` 编译 `no_avb_preinit` 临时头文件 -> `[0.6/6]` 生成 `FastbootVersionInfo.h` 临时头文件 -> `[0.7/6]` 生成 PABL i18n 字模/表 -> `[0.75/6]` 生成 `NoAvbStockVbh.h` -> `[1/6]` 同步 `src_overlay/` 并将 `NoAvbPreInitBlob.h` / `FastbootVersionInfo.h` 写入 `$WORK_DIR` 工作区 -> `[2/6]` 可选导出 `qcom_fastboot_esp_menu.patch`（默认跳过，`EXPORT_PATCH=1` 启用）-> `[3/6]`~`[6/6]` 子模块 / BaseTools / BootShim / Stuart 编译并打包 BootImg v4 镜像回写 `output/target/product/<soc>/<device>/<variant>/{images,intermediates}/` -> `[7/7]` 检测到 NDK 时自动构建 `android_ota` 模块至 `output/target/common/pabl_ota_bridge.zip`（可用 `BUILD_MODULE=0` 跳过）-> `[8/8]` 按设备配置生成 `update.json`。
+     - [scripts/build.sh](scripts/build.sh) 自动串联的完整阶段：`[0/6]` 上游提交校验 -> `[0.5/6]` 编译 `no_avb_preinit` 临时头文件 -> `[0.6/6]` 生成 `FastbootVersionInfo.h` 临时头文件 -> `[0.7/6]` 生成 PABL i18n 字模/表 -> `[0.75/6]` 生成 `NoAvbStockVbh.h` 临时头文件 -> `[1/6]` 同步 `src_overlay/` 并将 `NoAvbPreInitBlob.h` / `FastbootVersionInfo.h` / `NoAvbStockVbh.h` 写入 `$WORK_DIR` 工作区 -> `[2/6]` 可选导出 `qcom_fastboot_esp_menu.patch`（默认跳过，`EXPORT_PATCH=1` 启用）-> `[3/6]`~`[6/6]` 子模块 / BaseTools / BootShim / Stuart 编译并打包 BootImg v4 镜像回写 `output/target/product/<soc>/<device>/<variant>/{images,intermediates}/` -> `[7/7]` 检测到 NDK 时自动构建 `android_ota` 模块至 `output/target/common/pabl_ota_bridge.zip`（可用 `BUILD_MODULE=0` 跳过）-> `[8/8]` 按设备配置生成 `update.json`。
      - 仅交付 BootImg **v4** 格式镜像：默认机型按 `<soc>/<device>/<variant>` 分层输出至 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img`（伴随中间件位于同级 `intermediates/SM8750_EFI_TB522_NOSB.fd`，发布打包归档位于 `output/dist/sm8750/lenovo-tb522/`）。
    - **仅修改 Android OTA Bridge / WebUI 时的快速构建**：
 

@@ -275,15 +275,8 @@ python3 "${REPO_WIN}/scripts/gen_pabl_i18n.py" \
 
 echo "[0.75/6] Generating NO_AVB stock VBH baseline header from device profile..."
 VBH_HDR_TMP="${WORK_DIR}/NoAvbStockVbh.h.tmp"
-VBH_HDR_DST="${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h"
 python3 "${REPO_WIN}/scripts/gen_noavb_vbh_header.py" \
     --device "${DEVICE_SPEC}" --out "${VBH_HDR_TMP}"
-if [ ! -f "${VBH_HDR_DST}" ] || ! cmp -s "${VBH_HDR_TMP}" "${VBH_HDR_DST}"; then
-    cp -f "${VBH_HDR_TMP}" "${VBH_HDR_DST}"
-    echo "      Updated NoAvbStockVbh.h ($(grep -E 'PABL_NO_AVB_STOCK_VBH_(ENABLED|SIZE|OS_VERSION|SECURITY_PATCH)' "${VBH_HDR_TMP}" | tr '\n' ' '))."
-else
-    echo "      NoAvbStockVbh.h unchanged."
-fi
 
 if [ "${NEED_CLEAN}" -eq 1 ]; then
     echo "[1/6] Clean sync: Silicon/QC/${CFG_SILICON}, ${CFG_PACKAGE}, QcomModulePkg (${CLO_ABL_TAG}), Build/${CFG_PACKAGE}, and src_overlay..."
@@ -303,6 +296,7 @@ if [ "${NEED_CLEAN}" -eq 1 ]; then
             --exclude=patches \
             --exclude='Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h' \
             --exclude='Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h' \
+            --exclude='Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h' \
             "${REPO_WIN}/src_overlay/." .
     else
         cp -a "${REPO_WIN}/src_overlay/." .
@@ -318,6 +312,7 @@ else
             --exclude=patches \
             --exclude='Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h' \
             --exclude='Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h' \
+            --exclude='Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h' \
             "${REPO_WIN}/src_overlay/." .
     else
         cp -au "${REPO_WIN}/src_overlay/." .
@@ -342,6 +337,14 @@ else
     echo "      FastbootVersionInfo.h unchanged in workspace: ${PABL_FB_VERSION_STR}"
 fi
 
+VBH_HDR_DST="${MU_DIR}/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h"
+if [ ! -f "${VBH_HDR_DST}" ] || ! cmp -s "${VBH_HDR_TMP}" "${VBH_HDR_DST}"; then
+    cp -f "${VBH_HDR_TMP}" "${VBH_HDR_DST}"
+    echo "      Updated NoAvbStockVbh.h in workspace ($(grep -E 'PABL_NO_AVB_STOCK_VBH_(ENABLED|SIZE|OS_VERSION|SECURITY_PATCH)' "${VBH_HDR_TMP}" | tr '\n' ' '))."
+else
+    echo "      NoAvbStockVbh.h unchanged in workspace."
+fi
+
 if [ "${EXPORT_PATCH}" -eq 1 ]; then
     echo "[2/6] Exporting QcomModulePkg patch (delta vs CLO ${CLO_ABL_TAG})..."
     mkdir -p "${REPO_WIN}/src_overlay/patches"
@@ -350,7 +353,7 @@ if [ "${EXPORT_PATCH}" -eq 1 ]; then
     if [ -d "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg" ]; then
         while IFS= read -r rel; do
             case "${rel}" in
-                Library/BootLib/FastbootVersionInfo.h|Library/BootLib/NoAvbPreInitBlob.h)
+                Library/BootLib/FastbootVersionInfo.h|Library/BootLib/NoAvbPreInitBlob.h|Library/avb/NoAvbStockVbh.h)
                     continue
                     ;;
             esac

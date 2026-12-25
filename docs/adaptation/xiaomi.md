@@ -8,7 +8,7 @@
 
 - `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）提取固件构建并在 HyperOS 4（`OS4.0.5.0.XOBCN`）真机上完成实测验证。已通过 PABL-FB 启动、NO_AVB 内核引导（集成 `OemPlatformLibXiaomi` 厂商扩展）、FBE 用户数据解密，以及在保留用户数据的前提下自由切换有 PABL 与无 PABL 状态。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
 - `sm8750/xiaomi-dada`（Xiaomi 15 / `dada` / 内部代号 `O3`，SM8750 / `PakalaPkg`）：基于 HyperOS 4 `OS4.0.5.0.XOCCNXM`（Android 17）提取固件构建并通过编译与静态校验（待实机验证）。具备 `1200x2670` LTPO CMD 模式屏幕适配（`Panel_O3_*` 与 `sprconfig_o3_*`）、`HWFence Shmem` 内存隔离、针对 `OS4.0.5.0.XOCCNXM` 驱动重新定位的 8 个 Post-ABL DXE 补丁、`OemPlatformLibXiaomi`、`android_ota` `dada` 三洞预设与 BootImg v4 输出。
-- `sm8750/xiaomi-warsaw`（Redmi K90 Ultra / `warsaw` / 型号 `M332BF`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS4.0.8.0.XHPCNXM`（Android 17）固件提取构建与静态校验，待实机验证。按 `haotian` 的 NO_AVB 适配流程完成：`supports_no_avb` 保持启用、`has_xiaomi_miproduct_noavb_patch=true`、保留 8 个 warsaw Post-ABL DXE 补丁、不加载 `GlinkDxe`、不跳过 `TzDxeLA`/TA 加载；配合 NO_AVB 三洞分区表使用。具备 `1280x2772` LTPO CMD 模式屏幕适配（原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml`，原厂 `uefi.elf` 同时保留 `Panel_P11_*` 与 `Panel_P12X_*`）、`OemPlatformLibXiaomi`、`android_ota` `warsaw` 三洞预设（`gpt_holes=auto`）与 BootImg v4 输出。原厂 `uefi.elf` 无 `FontDxe`，复用纯 HII 驱动 `FontDxe`；`dtbo` 中 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，而 `xiaomi,panel-id='P12X B'`、`Panel_P12X` XML 与触摸 1280x2772 均指向 P12X，当前按 P12X 适配并列为待实机确认项。
+- `sm8750/xiaomi-warsaw`（Redmi K90 Ultra / `warsaw` / 型号 `M332BF`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS4.0.8.0.XHPCNXM`（Android 17）固件提取构建与静态校验，并附设备所有者提供的 PABL-FB 与 Android OTA Bridge 实机运行照片（照片对应构建版本见下文）。运行环境必须使用 3.0.302.0 版本的 ABL 和 XBL。按 `haotian` 的 NO_AVB 适配流程完成：`supports_no_avb` 保持启用、`has_xiaomi_miproduct_noavb_patch=true`、保留 8 个 warsaw Post-ABL DXE 补丁、不加载 `GlinkDxe`、不跳过 `TzDxeLA`/TA 加载；配合 NO_AVB 三洞分区表使用。具备 `1280x2772` LTPO CMD 模式屏幕适配（原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml`，原厂 `uefi.elf` 同时保留 `Panel_P11_*` 与 `Panel_P12X_*`）、`OemPlatformLibXiaomi`、`android_ota` `warsaw` 三洞预设（`gpt_holes=auto`）与 BootImg v4 输出。原厂 `uefi.elf` 无 `FontDxe`，复用纯 HII 驱动 `FontDxe`；`dtbo` 中 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，而 `xiaomi,panel-id='P12X B'`、`Panel_P12X` XML 与触摸 1280x2772 均指向 P12X，当前按 P12X 适配；实机运行照片已确认该适配下菜单显示正常，`dtbo` 默认面板指针与最终点亮面板仍建议结合日志复核。
 - `sm8475/xiaomi-mayfly`（Xiaomi 12S / `mayfly` / 内部代号 `L3S`，SM8475 / Cape / `WaipioPkg`）：基于 `FACTORY-MAYFLY-22.06.22_12.0` 工厂固件提取构建并在 HyperOS `OS3.0.3.0.VLTCNXM` 真机上完成全功能实测验证（PABL-FB 菜单引导、Super 健康检查、PM8350B QBG 实时电池电压显示、非 NO_AVB RPMB 隐藏与拦截、以及 AVB2 透传尾随引导进入 Android 均已确认正常工作）。本机是项目首台非 NO_AVB 机型的参考实现（`PcdPablNoAvbSupported = FALSE`，通过补丁跳过 Post-ABL 下的 TZ/TA 加载并彻底关掉 RPMB 读写与信息展示），且无 `DATAEXT`、`init_boot`、`pvmfw`、`system_dlkm` 分区，用于引导无 AVB 签名的宽容内核及 DSU 测试。具备 `1080x2400` AMOLED CMD 模式屏幕适配、原生 `FontDxe`、可配置 `PcdPablSuperRequiredPartitions` 健康检查、无 `EXFG` / 免 `ProjectInfoDxe` 的原生只读 SPMI QBG 电量采样、8 个 Post-ABL DXE 二进制补丁与 BootImg v4 输出。
 
 ## 硬件与固件基线对比
@@ -94,7 +94,7 @@ HyperOS 4（如 `haotian` `OS4.0.5.0.XOBCN` 与 `dada` `OS4.0.5.0.XOCCNXM`）一
 - `UFSDxe.efi`（`@0x0AFA8 -> 210080d2fe050094`、`@0x12050 -> e00313aa0100805254fcff9703000014`、`@0x1BCCC -> 00008052c0035fd6`）：保留 ABL 初始化的 UFS 控制器状态并跳过二次 IOMMU / UFS 初始化。
 - `PmicDxe.efi`（`@0x15DB8 -> 00008052c0035fd6`、`@0x1F9A4 -> 00008052c0035fd6`、`@0x1735C` 176 字节 AArch64 跳板）：跳过二次 PMIC 初始化并对 SPMI 长写包装函数实施写保护；跳板将 `pm_chg_get_vbatt` 重定向到只读 `EXFG` 协议的 `EFI_GetOneVbat`，绑定 `gBS`（`0x3CCA8`）、`gEfiExFgProtocolGuid`（`0x35268`）与 `.data` 缓存槽位（`0x40FE8`）。
 - `QcomChargerDxeLA.efi`（`@0x0E218 -> e0031faa`、`@0x0E220 -> 22038052`）：跳过 `BATT_THERM` ADC 查询并固定返回 `25` °C。
-`warsaw` 的原厂 `uefi.elf` 无 `FontDxe`，按指南复用纯 HII `FontDxe`；原厂 `dtbo` 的 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，但 `xiaomi,panel-id='P12X B'`、原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml` 与触摸坐标 `1280x2772` 均指向 P12X，当前按 P12X 适配并作为实机待确认项。完整的来源镜像版本、提取文件与复用边界见 [warsaw 固件提取清单](xiaomi-warsaw-extracted.txt)。
+`warsaw` 的原厂 `uefi.elf` 无 `FontDxe`，按指南复用纯 HII `FontDxe`；原厂 `dtbo` 的 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，但 `xiaomi,panel-id='P12X B'`、原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml` 与触摸坐标 `1280x2772` 均指向 P12X，当前按 P12X 适配；实机运行照片已确认该适配下菜单显示正常，`dtbo` 默认面板指针与最终点亮面板仍建议结合日志复核。完整的来源镜像版本、提取文件与复用边界见 [warsaw 固件提取清单](xiaomi-warsaw-extracted.txt)。
 
 > [!CAUTION]
 > **未经对目标版本原厂固件逆向验证前，严禁跨版本或跨机型直接套用 `SPMIDxe`、`PmicDxe`、`EXFG` 或 `QcomChargerDxeLA` 二进制补丁偏移；错误的 PMIC / SPMI 寄存器或 I2C 电荷泵写操作可能导致供电异常甚至永久损坏设备硬件。**
@@ -130,11 +130,21 @@ fastboot boot output/target/product/sm8750/xiaomi-warsaw/nosb_debug/images/uefi_
 - FBE 用户数据解密通过：`NoAVB KeyMint` 与原厂 KeyMint 上下文对齐，用户空间 `/data` 解密正常。
 - 有/无 PABL 无损自由切换：实机验证在刷入 PABL-FB（NO_AVB / TrailingBoot）与恢复原厂无 PABL 引导之间可自由往返切换，全程不丢失用户数据（操作前仍建议自行备份个人重要数据）。
 
-待实机验证项目（Xiaomi 15 / `dada` 与双机型细测项）：
+Redmi K90 Ultra（`warsaw` / `OS4.0.8.0.XHPCNXM`）实机运行记录：
+
+> 运行环境要求：必须使用 3.0.302.0 版本的 ABL 和 XBL。
+
+设备所有者提供的实机照片显示 PABL-FB 菜单与 Android OTA Bridge 均能正常运行。照片中的构建为 `v2.1.0 (#9, a52fab2, 2026-12-25)`，OTA 模块为 `v2.1.0 (#4)`；本 PR 分支最终构建为 `v2.1.0 (#179, bef61f1)`，最终镜像仍建议在实机上复测一次。照片中的设备序列号已遮挡。
+
+![warsaw PABL-FB 实机运行](../assets/xiaomi-warsaw-pabl-fb.jpg)
+
+![warsaw Android OTA Bridge 实机界面](../assets/xiaomi-warsaw-ota-bridge.jpg)
+
+待实机验证项目（Xiaomi 15 / `dada` 与 `warsaw` 细测项）：
 
 - Xiaomi 15（`dada`）真机 `fastboot boot` 内存引导与 `Panel_O3_36_02_0b_ltpo_dsc_cmd.xml` / `Panel_O3_42_0d_0a_ltpo_dsc_cmd.xml`（`1200x2670`）亮屏及菜单显示排版。
 - Xiaomi 15（`dada`）在 `OS4.0.5.0.XOCCNXM` 下 `TrailingBoot` NO_AVB 引导、FBE `/data` 解密及 `android_ota` `dada` 三洞预设实机 OTA 迁移验证。
-- Redmi K90 Ultra（`warsaw` / `OS4.0.8.0.XHPCNXM`）在 3.0.302 系统 ABL/XBL 与 NO_AVB 三洞分区表环境下，按 haotian 的 NO_AVB 流程进行真机 `fastboot boot` 内存引导，验证 `1280x2772` P12X 面板亮屏与菜单排版、`HWFence Shmem` 及 `android_ota` `warsaw` 三洞预设；另需确认 `dtbo` 默认面板指针仍指向 `nt37801` 时系统实际点亮的面板。
+- Redmi K90 Ultra（`warsaw` / `OS4.0.8.0.XHPCNXM`）在上述实机运行基础上继续细测 NO_AVB 三洞分区表的 OTA 迁移、`HWFence Shmem` 与 `android_ota` `warsaw` 三洞预设；另需结合日志确认 `dtbo` 默认面板指针仍指向 `nt37801` 时系统实际点亮的面板。
 - `EXFG` 只读 `EFI_GetOneVbat` 经 `PmicDxe` 跳板在 Fastboot 菜单中上报的实时电池电压精度及 `UFS` / `USB` 在 Post-ABL 下的热插拔与高速传输稳定性。
 - 按键驱动（`ButtonsDxe` 音量上下键与电源键）响应、`Vol Up + Vol Down`（`SCAN_ESC`）冷启动/重启进入 PABL-FB 快捷键实机触发时机，及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性细节。
 

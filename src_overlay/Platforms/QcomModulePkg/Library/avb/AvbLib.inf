@@ -68,6 +68,7 @@
    VerifiedBoot.c
    KeymasterClient.c
    Hash2Client.c
+  NoAvbStockVbhRecord.c
 
 [Packages]
 	ArmPkg/ArmPkg.dec
@@ -97,6 +98,7 @@
 	gEfiRecoveryImgPartitionGuid
 
 [Protocols]
+	gEfiBlockIoProtocolGuid
 	gQcomQseecomProtocolGuid
 	gEfiSPSSProtocolGuid
 	gEfiPartitionRecordGuid

@@ -123,7 +123,7 @@ echo "[2/5] Building libpabl_ue_hook.so (AArch64)..."
     -o "$STAGE_DIR/lib64/libpabl_ue_hook.so"
 
 echo "[3/5] Building pabld (AArch64)..."
-"$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -pthread \
+"$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -DPABL_HOST_BUILD=1 -pthread \
     "$SCRIPT_DIR/src/pabld.c" \
     "$SCRIPT_DIR/src/plugin_mgr.c" \
     "$SCRIPT_DIR/src/plugin_zip.c" \
@@ -133,6 +133,9 @@ echo "[3/5] Building pabld (AArch64)..."
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
+    "$SCRIPT_DIR/src/noavb_vbh_capture.c" \
+    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
+    -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     -ldl -lz \
     -o "$STAGE_DIR/bin/pabld"
 
@@ -158,7 +161,14 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/test_lun4_gpt.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
     -o "$BUILD_DIR/test_lun4_gpt"
-clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
+    -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
+    "$SCRIPT_DIR/src/test_noavb_vbh_capture.c" \
+    "$SCRIPT_DIR/src/noavb_vbh_capture.c" \
+    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    -o "$BUILD_DIR/test_noavb_vbh_capture"
+clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/pabld.c" \
     "$SCRIPT_DIR/src/plugin_mgr.c" \
     "$SCRIPT_DIR/src/plugin_zip.c" \
@@ -168,11 +178,15 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
+    "$SCRIPT_DIR/src/noavb_vbh_capture.c" \
+    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
+    -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/pabld_host"
 "$BUILD_DIR/test_misc_hint"
 "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_lun4_gpt"
+"$BUILD_DIR/test_noavb_vbh_capture"
 python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" "$STAGE_DIR" "$SCRIPT_DIR" <<'PY'
 import base64
 import glob
@@ -195,6 +209,49 @@ pabld_host, webroot, stage_dir, script_dir = sys.argv[1], sys.argv[2], sys.argv[
 with tempfile.TemporaryDirectory() as td:
     cfg = os.path.join(td, "config.conf")
     missing_cfg = os.path.join(td, "nonexistent.conf")
+
+    # Static AVB VBH baseline generator: version metadata is required and
+    # rendered into the firmware header; malformed values must be rejected.
+    import importlib.util
+    vbh_gen_path = os.path.join(os.path.dirname(script_dir), "scripts", "gen_noavb_vbh_header.py")
+    vspec = importlib.util.spec_from_file_location("pabl_test_vbh_gen", vbh_gen_path)
+    vgen = importlib.util.module_from_spec(vspec)
+    vspec.loader.exec_module(vgen)
+    with open(os.path.join(os.path.dirname(script_dir), "config", "devices", "sm8750", "xiaomi-dada.json"),
+              encoding="utf-8") as vf:
+        vcfg = json.load(vf)
+    vb = vgen.load_baseline(vcfg)
+    assert vb[0] == 18496 and vb[1].hex() == "9f19a3374426126239c565ceccf1bd496bb572832c4c5bc187f4860f68930ad4", vb
+    assert vb[2] == 245760 and vb[3] == 2475, vb
+    vh = vgen.render_header(vb)
+    assert "#define PABL_NO_AVB_STOCK_VBH_ENABLED 1" in vh, vh
+    assert "#define PABL_NO_AVB_STOCK_VBH_OS_VERSION 245760U" in vh, vh
+    assert "#define PABL_NO_AVB_STOCK_VBH_SECURITY_PATCH 2475U" in vh, vh
+    for badkey, badval in (("os_version", None), ("security_patch", None),
+                           ("os_version", True), ("security_patch", 0), ("os_version", 0x100000000)):
+        vbad = json.loads(json.dumps(vcfg))
+        if badval is None:
+            del vbad["no_avb_vbh"][badkey]
+        else:
+            vbad["no_avb_vbh"][badkey] = badval
+        try:
+            vgen.load_baseline(vbad)
+            raise AssertionError(f"generator accepted invalid {badkey}={badval!r}")
+        except ValueError:
+            pass
+
+    # capture-vbh manual entry point rejects incomplete command lines before
+    # touching any device/config path; full successful capture is covered by
+    # the capture-unit tests below and on-device integration.
+    cv_usage = subprocess.run([pabld_host, "capture-vbh", "--slot", "a", "--vbmeta", "vbmeta.img"],
+                              capture_output=True, text=True)
+    assert cv_usage.returncode == 2 and "--boot" in cv_usage.stderr, cv_usage.stderr
+    cv_badopt = subprocess.run([pabld_host, "capture-vbh", "--bogus", "x"],
+                               capture_output=True, text=True)
+    assert cv_badopt.returncode == 2 and "unknown option" in cv_badopt.stderr, cv_badopt.stderr
+    cv_missing = subprocess.run([pabld_host, "capture-vbh", "--slot"],
+                                capture_output=True, text=True)
+    assert cv_missing.returncode == 2 and "missing value" in cv_missing.stderr, cv_missing.stderr
 
     r = subprocess.run([pabld_host, "config-get", "--json", "--config-file", missing_cfg],
                        capture_output=True, text=True, check=True)

@@ -3,6 +3,7 @@
 #include "event_bus.h"
 #include "plugin_zip.h"
 #include "http_fetch.h"
+#include "noavb_vbh_capture.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -3030,6 +3031,349 @@ fail:
     return -1;
 }
 
+
+/* ---- NO_AVB dynamic stock VBMeta chain capture (read-only inputs) ---- */
+#define NOAVB_VBH_FILE PABL_WORK_DIR "/noavb_vbh.bin"
+#define NOAVB_VBH_RECORD_BLOCK_SIZE 4096U
+
+typedef struct {
+    unsigned target_slot;
+} noavb_vbh_open_ctx_t;
+
+static int noavb_vbh_has_hole(void)
+{
+    for (size_t i = 0; i < g_cfg.gpt_hole_count; i++) {
+        if (strcmp(g_cfg.gpt_holes[i].name, "vbmeta_a") == 0 ||
+            strcmp(g_cfg.gpt_holes[i].name, "vbmeta_b") == 0) return 1;
+    }
+    return 0;
+}
+
+static int noavb_vbh_open_target_stock(void *vctx, const char *base,
+                                       char *out_path, size_t out_sz)
+{
+    noavb_vbh_open_ctx_t *c = (noavb_vbh_open_ctx_t *)vctx;
+    const char *suffix = slot_suffix((int)c->target_slot);
+    char part[64];
+    if (strlen(base) + strlen(suffix) >= sizeof(part)) return -1;
+    snprintf(part, sizeof(part), "%s%s", base, suffix);
+    /* The pre-migration GPT hole image is an untouched physical stock copy. */
+    for (size_t i = 0; i < g_loop_count; i++) {
+        if (g_loops[i].is_hole && strcmp(g_loops[i].byname_name, part) == 0) {
+            if (strlen(g_loops[i].backing_path) >= out_sz) return -1;
+            snprintf(out_path, out_sz, "%s", g_loops[i].backing_path);
+            return 0;
+        }
+    }
+    /* Non-hole chain members come from the real target slot, never patched loops. */
+    return resolve_real_part_dev(part, out_path, out_sz);
+}
+
+static int noavb_vbh_write_all(int fd, const void *buf, size_t len, uint64_t off)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pwrite(fd, p + done, len - done, (off_t)(off + done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) { errno = EIO; return -1; }
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static int noavb_vbh_read_exact(int fd, void *buf, size_t len, uint64_t off)
+{
+    uint8_t *p = (uint8_t *)buf;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pread(fd, p + done, len - done, (off_t)(off + done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) { errno = EIO; return -1; }
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static int noavb_vbh_clear_files(void)
+{
+    static const char *const paths[] = {
+        NOAVB_VBH_FILE,
+        NOAVB_VBH_FILE ".tmp",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        if (unlink(paths[i]) != 0 && errno != ENOENT) return -1;
+    }
+    return 0;
+}
+
+/* Remove both the work mirror and the misc record. Used on capture failure or
+ * an unsupported migration; a later firmware boot then uses its static digest. */
+static void noavb_vbh_clear_all(void)
+{
+    (void)noavb_vbh_clear_files();
+    char misc_path[PATH_MAX];
+    if (resolve_real_part_dev("misc", misc_path, sizeof(misc_path)) == 0) {
+        struct stat st;
+        int is_blk = (stat(misc_path, &st) == 0 && S_ISBLK(st.st_mode));
+        int had_fro = 0, old_fro = 0, old_blkro = 0;
+        if (is_blk) prepare_block_rw(misc_path, &had_fro, &old_fro, &old_blkro);
+        int fd = open(misc_path, O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            uint8_t zero[NOAVB_VBH_RECORD_BLOCK_SIZE];
+            memset(zero, 0, sizeof(zero));
+            uint64_t fsz = 0;
+            if (get_fd_byte_size(fd, &fsz) == 0 && fsz >= PABL_NO_AVB_VBH_MISC_OFFSET + sizeof(zero) &&
+                noavb_vbh_write_all(fd, zero, sizeof(zero), PABL_NO_AVB_VBH_MISC_OFFSET) == 0) {
+                (void)fsync(fd);
+            }
+            close(fd);
+        }
+        if (is_blk) restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
+    }
+}
+
+/* Persist a validated record atomically to both the work mirror and misc. */
+static int noavb_vbh_store(const PABL_NO_AVB_VBH_RECORD *rec, char *err, size_t err_sz)
+{
+    uint8_t block[NOAVB_VBH_RECORD_BLOCK_SIZE];
+    memset(block, 0, sizeof(block));
+    if (sizeof(*rec) > sizeof(block)) {
+        snprintf(err, err_sz, "VBH record larger than storage block");
+        return -1;
+    }
+    memcpy(block, rec, sizeof(*rec));
+    const char *tmp = NOAVB_VBH_FILE ".tmp";
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        snprintf(err, err_sz, "open %s failed: %s", tmp, strerror(errno));
+        return -1;
+    }
+    int ok = noavb_vbh_write_all(fd, block, sizeof(block), 0) == 0 && fsync(fd) == 0;
+    int saved = errno;
+    close(fd);
+    if (!ok) {
+        snprintf(err, err_sz, "write/fsync %s failed: %s", tmp, strerror(saved));
+        return -1;
+    }
+    if (rename(tmp, NOAVB_VBH_FILE) != 0) {
+        snprintf(err, err_sz, "rename %s failed: %s", NOAVB_VBH_FILE, strerror(errno));
+        return -1;
+    }
+
+    char misc_path[PATH_MAX];
+    if (resolve_real_part_dev("misc", misc_path, sizeof(misc_path)) != 0) {
+        snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(misc_path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) prepare_block_rw(misc_path, &had_fro, &old_fro, &old_blkro);
+    fd = open(misc_path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(err, err_sz, "open %s R/W failed: %s", misc_path, strerror(errno));
+        if (is_blk) restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
+        return -1;
+    }
+    uint64_t fsz = 0;
+    if (get_fd_byte_size(fd, &fsz) != 0 ||
+        fsz < PABL_NO_AVB_VBH_MISC_OFFSET + sizeof(block)) {
+        snprintf(err, err_sz, "%s too small for misc+0x%llx", misc_path, (unsigned long long)PABL_NO_AVB_VBH_MISC_OFFSET);
+        close(fd);
+        if (is_blk) restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
+        return -1;
+    }
+    ok = noavb_vbh_write_all(fd, block, sizeof(block), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 && fsync(fd) == 0;
+    saved = errno;
+    uint8_t rb[NOAVB_VBH_RECORD_BLOCK_SIZE];
+    if (ok) {
+        ok = noavb_vbh_read_exact(fd, rb, sizeof(rb), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 &&
+             memcmp(rb, block, sizeof(block)) == 0;
+        if (!ok) saved = EIO;
+    }
+    close(fd);
+    if (is_blk) restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
+    if (!ok) {
+        snprintf(err, err_sz, "misc+0x%llx write/readback verify failed: %s",
+                 (unsigned long long)PABL_NO_AVB_VBH_MISC_OFFSET, strerror(saved));
+        return -1;
+    }
+    return 0;
+}
+
+/* Capture the stock target chain after stage_stock_boot.img exists and before
+ * any target partition/header is changed. Failure is non-fatal: invalidate
+ * older records so firmware falls back to its compiled static baseline. */
+static void capture_noavb_vbh_for_migration(int target_slot, const char *stage_boot)
+{
+    char cerr[256] = {0};
+    if (target_slot != 0 && target_slot != 1) return;
+    if (!noavb_vbh_has_hole()) {
+        log_msg("INFO", "NO_AVB VBH: no vbmeta GPT hole configured; static baseline only");
+        return;
+    }
+    char root_name[32];
+    char root_path[PATH_MAX] = {0};
+    snprintf(root_name, sizeof(root_name), "vbmeta%s", slot_suffix(target_slot));
+    noavb_vbh_open_ctx_t octx = { .target_slot = (unsigned)target_slot };
+    if (noavb_vbh_open_target_stock(&octx, "vbmeta", root_path, sizeof(root_path)) != 0) {
+        snprintf(cerr, sizeof(cerr), "target stock %s not found", root_name);
+        goto failed;
+    }
+    int root_fd = open(root_path, O_RDONLY | O_CLOEXEC);
+    int boot_fd = open(stage_boot, O_RDONLY | O_CLOEXEC);
+    if (root_fd < 0 || boot_fd < 0) {
+        snprintf(cerr, sizeof(cerr), "open root/boot stock failed: %s", strerror(errno));
+        if (root_fd >= 0) close(root_fd);
+        if (boot_fd >= 0) close(boot_fd);
+        goto failed;
+    }
+    PABL_NO_AVB_VBH_RECORD rec;
+    uint64_t now = (uint64_t)time(NULL);
+    int crc = pabl_noavb_vbh_capture(root_fd, boot_fd, (unsigned)target_slot, now,
+                                     noavb_vbh_open_target_stock, &octx, &rec, cerr, sizeof(cerr));
+    close(root_fd);
+    close(boot_fd);
+    if (crc != 0) goto failed;
+    if (noavb_vbh_store(&rec, cerr, sizeof(cerr)) != 0) goto failed;
+    char hex[65];
+    pabl_sha256_hex(rec.VbhDigest, hex);
+    log_msg("INFO", "NO_AVB VBH: captured stock target%s chain slices=%u size=%u sha256=%s os=0x%x spl=0x%x -> misc+0x%x",
+            slot_suffix(target_slot), rec.SliceCount, rec.VbhSize, hex,
+            rec.OsVersion, rec.SecurityPatch, PABL_NO_AVB_VBH_MISC_OFFSET);
+    return;
+failed:
+    log_msg("WARN", "NO_AVB VBH: stock capture skipped (%s); record invalidated, next boot keeps live or version-matched fallback",
+            cerr[0] ? cerr : "unknown error");
+    noavb_vbh_clear_all();
+}
+
+/* Manual counterpart for firmware sideloaded outside update_engine. The
+ * caller supplies the unmodified stock boot + root vbmeta images; recovery
+ * and vbmeta_system may also be supplied explicitly, otherwise they are
+ * read from the selected target slot's actual partitions. */
+typedef struct {
+    unsigned target_slot;
+    const char *vbmeta_path;
+    const char *recovery_path;
+    const char *vbmeta_system_path;
+} noavb_vbh_manual_ctx_t;
+
+static int noavb_vbh_manual_resolver(void *vctx, const char *base,
+                                     char *out, size_t out_sz)
+{
+    const noavb_vbh_manual_ctx_t *m = (const noavb_vbh_manual_ctx_t *)vctx;
+    const char *explicit_path = NULL;
+    if (strcmp(base, "vbmeta") == 0) explicit_path = m->vbmeta_path;
+    else if (strcmp(base, "recovery") == 0) explicit_path = m->recovery_path;
+    else if (strcmp(base, "vbmeta_system") == 0) explicit_path = m->vbmeta_system_path;
+    if (explicit_path && explicit_path[0]) {
+        int n = snprintf(out, out_sz, "%s", explicit_path);
+        return (n > 0 && (size_t)n < out_sz) ? 0 : -1;
+    }
+    noavb_vbh_open_ctx_t fallback = { .target_slot = m->target_slot };
+    return noavb_vbh_open_target_stock(&fallback, base, out, out_sz);
+}
+
+static int cmd_capture_vbh(int argc, char **argv)
+{
+    const char *slot_arg = "active";
+    const char *root_path = NULL;
+    const char *boot_path = NULL;
+    const char *recovery_path = NULL;
+    const char *system_path = NULL;
+    for (int i = 2; i < argc; i++) {
+        const char *opt = argv[i];
+        const char **dst = NULL;
+        if (strcmp(opt, "--slot") == 0) dst = &slot_arg;
+        else if (strcmp(opt, "--vbmeta") == 0) dst = &root_path;
+        else if (strcmp(opt, "--boot") == 0) dst = &boot_path;
+        else if (strcmp(opt, "--recovery") == 0) dst = &recovery_path;
+        else if (strcmp(opt, "--vbmeta-system") == 0) dst = &system_path;
+        if (!dst || i + 1 >= argc) {
+            fprintf(stderr, "capture-vbh: unknown option or missing value: %s\n", opt);
+            return 2;
+        }
+        *dst = argv[++i];
+    }
+    if (!root_path || !root_path[0] || !boot_path || !boot_path[0] || !slot_arg || !slot_arg[0]) {
+        fprintf(stderr,
+                "Usage: %s capture-vbh --slot active|a|b --vbmeta <stock_vbmeta.img> --boot <stock_boot.img> "
+                "[--recovery <stock_recovery.img>] [--vbmeta-system <stock_vbmeta_system.img>]\n"
+                "  Pass unmodified images from the new firmware. Omitted recovery/vbmeta-system are read from the selected physical slot.\n",
+                argv[0]);
+        return 2;
+    }
+    load_config();
+    ensure_plugin_paths_init(argv[0]);
+    ensure_dirs();
+    int target_slot = -1;
+    if (strcasecmp(slot_arg, "active") == 0) {
+        target_slot = detect_active_slot();
+    } else if (strcasecmp(slot_arg, "a") == 0) {
+        target_slot = 0;
+    } else if (strcasecmp(slot_arg, "b") == 0) {
+        target_slot = 1;
+    }
+    if (target_slot != 0 && target_slot != 1) {
+        fprintf(stderr, "capture-vbh: invalid slot '%s' (use active, a or b)\n", slot_arg);
+        return 2;
+    }
+    if (!noavb_vbh_has_hole()) {
+        fprintf(stderr, "capture-vbh: device has no configured NO_AVB vbmeta GPT hole; refusing to store an unused record\n");
+        return 1;
+    }
+    int root_fd = open(root_path, O_RDONLY | O_CLOEXEC);
+    if (root_fd < 0) {
+        fprintf(stderr, "capture-vbh: open --vbmeta %s failed: %s; invalidated existing record\n", root_path, strerror(errno));
+        noavb_vbh_clear_all();
+        return 1;
+    }
+    int boot_fd = open(boot_path, O_RDONLY | O_CLOEXEC);
+    if (boot_fd < 0) {
+        fprintf(stderr, "capture-vbh: open --boot %s failed: %s; invalidated existing record\n", boot_path, strerror(errno));
+        close(root_fd);
+        noavb_vbh_clear_all();
+        return 1;
+    }
+    noavb_vbh_manual_ctx_t mctx = {
+        .target_slot = (unsigned)target_slot,
+        .vbmeta_path = root_path,
+        .recovery_path = recovery_path,
+        .vbmeta_system_path = system_path,
+    };
+    PABL_NO_AVB_VBH_RECORD rec;
+    char cerr[256] = {0};
+    uint64_t now = (uint64_t)time(NULL);
+    int crc = pabl_noavb_vbh_capture(root_fd, boot_fd, (unsigned)target_slot, now,
+                                     noavb_vbh_manual_resolver, &mctx, &rec, cerr, sizeof(cerr));
+    close(root_fd);
+    close(boot_fd);
+    if (crc != 0) {
+        fprintf(stderr, "capture-vbh: capture failed: %s; invalidated existing record\n", cerr[0] ? cerr : "unknown error");
+        noavb_vbh_clear_all();
+        return 1;
+    }
+    if (noavb_vbh_store(&rec, cerr, sizeof(cerr)) != 0) {
+        fprintf(stderr, "capture-vbh: store failed: %s\n", cerr[0] ? cerr : "unknown error");
+        noavb_vbh_clear_all();
+        return 1;
+    }
+    char hex[65] = {0};
+    pabl_sha256_hex(rec.VbhDigest, hex);
+    printf("capture-vbh: captured slot=%s slices=%u size=%u os=0x%x spl=0x%x vbmeta_chain_sha256=%s\n",
+           slot_suffix(target_slot), rec.SliceCount, rec.VbhSize,
+           rec.OsVersion, rec.SecurityPatch, hex);
+    return 0;
+}
+
 static int handle_migrate(int target_slot, char *err, size_t err_sz)
 {
     char fail_stage[64] = "core_migrate";
@@ -3317,6 +3661,9 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             free(front_buf);
             goto fail;
         }
+        /* Capture the untouched target stock AVB chain while stage_stock exists.
+         * Read-only capture; never alters GPT/partitions. */
+        capture_noavb_vbh_for_migration(target_slot, stage_boot);
 
         int boot_had_fro = 0, boot_old_fro = 0, boot_old_blkro = 0;
         prepare_block_rw(tgt_boot_dev, &boot_had_fro, &boot_old_fro, &boot_old_blkro);
@@ -9434,7 +9781,7 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "Usage: %s <daemon [--force-reinject] [--ue-service <svc>]|status|reload|"
                 "notify-boot-completed|ota-check ...|stop-daemon ...|wait-ready ...|"
-                "capture-pinned [--force]|update-prop|clear-error|verify-boot <path>|"
+                "capture-pinned [--force]|capture-vbh --slot active|a|b --vbmeta <img> --boot <img> [--recovery <img>] [--vbmeta-system <img>]|update-prop|clear-error|verify-boot <path>|"
                 "init-baseline ...|restore-init-boot [--force] [--no-reload]|"
                 "config-get [--json]|config-set ...|config-set-url <url>|webui-init [--json]|"
                 "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
@@ -9456,6 +9803,7 @@ int main(int argc, char **argv)
         int force = (argc >= 3 && strcmp(argv[2], "--force") == 0);
         return capture_pinned_from_active(force, 0);
     }
+    if (strcmp(argv[1], "capture-vbh") == 0) return cmd_capture_vbh(argc, argv);
     if (strcmp(argv[1], "update-prop") == 0) {
         ensure_dirs();
         update_module_prop_description(NULL);

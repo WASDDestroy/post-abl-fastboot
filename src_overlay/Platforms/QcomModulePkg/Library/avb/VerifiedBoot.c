@@ -46,6 +46,37 @@
 #include <Library/VerifiedBootMenu.h>
 #include <Library/LEOEMCertificate.h>
 #include "AvbPopulateBccParams.h"
+#include "NoAvbStockVbh.h"
+#include <Library/NoAvbStockVbhRecord.h>
+
+/* Keep this local: PartitionInfo.h conflicts with PartitionTableUpdate.h's
+ * legacy PARTITION_TYPE_GPT/MBR_SIGNATURE macros in this compilation unit. */
+#pragma pack(1)
+typedef struct {
+  EFI_GUID PartitionTypeGUID;
+  EFI_GUID UniquePartitionGUID;
+  EFI_LBA  StartingLBA;
+  EFI_LBA  EndingLBA;
+  UINT64   Attributes;
+  CHAR16   PartitionName[36];
+} PABL_GPT_PARTITION_ENTRY;
+
+typedef struct {
+  UINT32 Revision;
+  UINT32 Type;
+  UINT8  System;
+  UINT8  Reserved[7];
+  union {
+    PABL_GPT_PARTITION_ENTRY Gpt;
+    UINT8                   Raw[128];
+  } Info;
+} PABL_PARTITION_INFO_PROTOCOL;
+#pragma pack()
+
+#define PABL_PARTITION_INFO_TYPE_GPT 2U
+STATIC EFI_GUID mPablPartitionInfoProtocolGuid = {
+  0x8cf2f62c, 0xbc9b, 0x4821, { 0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0 }
+};
 
 STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
 STATIC CONST CHAR8 *VerifiedState = " androidboot.verifiedbootstate=";
@@ -1552,6 +1583,150 @@ InspectNoAvbOemRot (
   return EFI_SUCCESS;
 }
 
+/*
+ * Locate the misc GPT partition from UEFI protocols. AvbLib is a BASE library,
+ * so it cannot call BootLib's static GetBlkIOHandles helper directly.
+ */
+STATIC EFI_STATUS
+FindMiscBlockIoForNoAvb (
+  OUT EFI_BLOCK_IO_PROTOCOL **OutBlockIo
+  )
+{
+  EFI_HANDLE *Handles = NULL;
+  UINTN      HandleCount = 0;
+  UINTN      Index;
+  EFI_STATUS Status;
+  BOOLEAN    Found = FALSE;
+
+  if ((OutBlockIo == NULL) || (gBS == NULL) ||
+      (gBS->LocateHandleBuffer == NULL) || (gBS->HandleProtocol == NULL)) {
+    return EFI_NOT_FOUND;
+  }
+  *OutBlockIo = NULL;
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid,
+                                    NULL, &HandleCount, &Handles);
+  if (EFI_ERROR (Status) || (Handles == NULL)) {
+    return EFI_NOT_FOUND;
+  }
+  for (Index = 0; Index < HandleCount; Index++) {
+    PABL_PARTITION_INFO_PROTOCOL *PartInfo = NULL;
+    EFI_BLOCK_IO_PROTOCOL       *BlockIo = NULL;
+    CONST CHAR16                *Name;
+
+    Status = gBS->HandleProtocol (Handles[Index], &mPablPartitionInfoProtocolGuid,
+                                  (VOID **)&PartInfo);
+    if (EFI_ERROR (Status) || (PartInfo == NULL) ||
+        (PartInfo->Type != PABL_PARTITION_INFO_TYPE_GPT)) {
+      continue;
+    }
+    Name = PartInfo->Info.Gpt.PartitionName;
+    if ((Name[0] != L'm') || (Name[1] != L'i') || (Name[2] != L's') ||
+        (Name[3] != L'c') || (Name[4] != L'\0')) {
+      continue;
+    }
+    Status = gBS->HandleProtocol (Handles[Index], &gEfiBlockIoProtocolGuid,
+                                  (VOID **)&BlockIo);
+    if (!EFI_ERROR (Status) && (BlockIo != NULL) && (BlockIo->Media != NULL) &&
+        (BlockIo->ReadBlocks != NULL)) {
+      *OutBlockIo = BlockIo;
+      Found = TRUE;
+      break;
+    }
+  }
+  FreePool (Handles);
+  return Found ? EFI_SUCCESS : EFI_NOT_FOUND;
+}
+
+/* Read and validate the OTA/manual-captured stock VBMeta chain record at misc+0x3000.
+ * NONE means the record area is all zero (first install, no capture yet).
+ * Any other read/validation failure is INVALID and must not silently enable
+ * the compiled first-install baseline. This startup path never writes. */
+typedef enum {
+  NOAVB_VBH_REC_NONE = 0,
+  NOAVB_VBH_REC_VALID,
+  NOAVB_VBH_REC_INVALID
+} NOAVB_VBH_REC_STATUS;
+
+STATIC NOAVB_VBH_REC_STATUS
+ReadNoAvbStockVbhRecord (
+  OUT PABL_NO_AVB_VBH_RECORD *OutRecord
+  )
+{
+  EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
+  EFI_BLOCK_IO_MEDIA    *Media;
+  UINT32                BlockSize;
+  UINT64                StartOff;
+  UINT64                Lead;
+  UINT64                NeedBytes;
+  UINT64                BlockCount;
+  UINT64                Bytes;
+  EFI_LBA               Lba;
+  UINT8                 *Buf = NULL;
+  UINT8                 *RawRecord;
+  UINTN                 Index;
+  BOOLEAN               AllZero = TRUE;
+  EFI_STATUS            Status;
+  CONST CHAR8           *Why;
+
+  if (OutRecord == NULL) {
+    return NOAVB_VBH_REC_INVALID;
+  }
+  ZeroMem (OutRecord, sizeof (*OutRecord));
+  if (EFI_ERROR (FindMiscBlockIoForNoAvb (&BlockIo))) {
+    DEBUG ((EFI_D_ERROR, "NoAVB VBH record: misc BlockIo not found; keeping live observed VBH\n"));
+    return NOAVB_VBH_REC_INVALID;
+  }
+  Media = BlockIo->Media;
+  BlockSize = Media->BlockSize;
+  if (BlockSize == 0) {
+    return NOAVB_VBH_REC_INVALID;
+  }
+  StartOff = PABL_NO_AVB_VBH_MISC_OFFSET;
+  Lead = StartOff % BlockSize;
+  NeedBytes = Lead + sizeof (*OutRecord);
+  BlockCount = (NeedBytes + BlockSize - 1) / BlockSize;
+  Bytes = BlockCount * (UINT64)BlockSize;
+  if ((BlockCount == 0) || (Bytes > 65536ULL)) {
+    return NOAVB_VBH_REC_INVALID;
+  }
+  Lba = (EFI_LBA)(StartOff / BlockSize);
+  if ((Lba > Media->LastBlock) ||
+      (BlockCount - 1ULL > (UINT64)(Media->LastBlock - Lba))) {
+    DEBUG ((EFI_D_ERROR, "NoAVB VBH record: misc BlockIo range invalid; keeping live observed VBH\n"));
+    return NOAVB_VBH_REC_INVALID;
+  }
+  Buf = AllocateZeroPool ((UINTN)Bytes);
+  if (Buf == NULL) {
+    return NOAVB_VBH_REC_INVALID;
+  }
+  Status = BlockIo->ReadBlocks (BlockIo, Media->MediaId, Lba, (UINTN)Bytes, Buf);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "NoAVB VBH record: misc BlockIo read failed: %r; keeping live observed VBH\n", Status));
+    FreePool (Buf);
+    return NOAVB_VBH_REC_INVALID;
+  }
+  RawRecord = Buf + Lead;
+  for (Index = 0; Index < sizeof (*OutRecord); Index++) {
+    if (RawRecord[Index] != 0) {
+      AllZero = FALSE;
+      break;
+    }
+  }
+  CopyMem (OutRecord, RawRecord, sizeof (*OutRecord));
+  FreePool (Buf);
+  if (AllZero) {
+    return NOAVB_VBH_REC_NONE;
+  }
+  Why = PablNoAvbVbhValidateRecord (OutRecord);
+  if (Why != NULL) {
+    DEBUG ((EFI_D_ERROR, "NoAVB VBH record: invalid record from misc+0x%llx (%a); keeping live observed VBH\n",
+            (unsigned long long)PABL_NO_AVB_VBH_MISC_OFFSET, Why));
+    ZeroMem (OutRecord, sizeof (*OutRecord));
+    return NOAVB_VBH_REC_INVALID;
+  }
+  return NOAVB_VBH_REC_VALID;
+}
+
 STATIC VOID
 ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
 {
@@ -1568,6 +1743,12 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   BOOLEAN      HaveAvbFtr = FALSE;
   BOOLEAN      FromOemPartition = FALSE;
   BOOLEAN      BootPkMatchesOem = FALSE;
+  BOOLEAN      UseStockVbhBaseline = FALSE;
+  BOOLEAN      UseDynamicStockVbh = FALSE;
+  PABL_NO_AVB_VBH_RECORD DynamicRecord;
+  NOAVB_VBH_REC_STATUS   DynamicStatus = NOAVB_VBH_REC_NONE;
+  Slot         CurrentSlot;
+  UINT8        CurrentSlotIndex = 0xFF;
   BOOLEAN      UseRealOrange = IsNoAvbRealOrangeActive ();
   UINT8        *OemPkBuf = NULL;
   UINT8        *BootPkBuf = NULL;
@@ -1588,6 +1769,8 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   EFI_STATUS   VbhStatus;
 
   ZeroMem (&Data, sizeof (Data));
+  ZeroMem (&DynamicRecord, sizeof (DynamicRecord));
+  ZeroMem (&CurrentSlot, sizeof (CurrentSlot));
   ZeroMem (VbhDigest, sizeof (VbhDigest));
   ZeroMem (OemPkSha256, sizeof (OemPkSha256));
   ZeroMem (BootPkSha256, sizeof (BootPkSha256));
@@ -1668,6 +1851,75 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
     HaveVbh = TRUE;
   }
 
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
+  /*
+   * Standard AVB2 VerifiedBootHash is SHA-256 over every vbmeta blob in the
+   * verified chain, not a single trailing boot VBMeta. A green pseudo-lock
+   * publishes a stock-chain value only in two cases:
+   *   1) a valid OTA/manual capture record exists in misc+0x3000 and its
+   *      target slot, os_version, security_patch and VBMeta chain agree with
+   *      this boot; or
+   *   2) this is a first install with NO record yet (the entire record area
+   *      is zero) and the compiled baseline's OS version and security patch
+   *      match this boot.
+   * An invalid/corrupt/unreadable record or a version/slot mismatch NEVER
+   * enables the compiled fallback: retain the live observed digest/size
+   * prepared above and emit a diagnostic. Real ORANGE stays untouched.
+   */
+  if (!UseRealOrange) {
+    CurrentSlot = GetCurrentSlotSuffix ();
+    if ((CurrentSlot.Suffix[0] == L'_') && (CurrentSlot.Suffix[1] == L'a') &&
+        (CurrentSlot.Suffix[2] == L'\0')) {
+      CurrentSlotIndex = 0;
+    } else if ((CurrentSlot.Suffix[0] == L'_') && (CurrentSlot.Suffix[1] == L'b') &&
+               (CurrentSlot.Suffix[2] == L'\0')) {
+      CurrentSlotIndex = 1;
+    }
+    if (CurrentSlotIndex == 0xFF) {
+      DEBUG ((EFI_D_ERROR,
+              "NoAVB VBH fallback: cannot identify current slot; keeping live observed digest (len=%u)\n",
+              mNoAvbVbmetaSize));
+    } else {
+      DynamicStatus = ReadNoAvbStockVbhRecord (&DynamicRecord);
+      if ((DynamicStatus == NOAVB_VBH_REC_VALID) &&
+          (DynamicRecord.TargetSlot == CurrentSlotIndex) &&
+          (DynamicRecord.OsVersion == Data.SystemVersion) &&
+          (DynamicRecord.SecurityPatch == Data.SystemSecurityLevel)) {
+        CopyMem (VbhDigest, DynamicRecord.VbhDigest, AVB_SHA256_DIGEST_SIZE);
+        mNoAvbVbmetaSize = DynamicRecord.VbhSize;
+        HaveVbh = TRUE;
+        UseStockVbhBaseline = TRUE;
+        UseDynamicStockVbh = TRUE;
+      } else if (DynamicStatus == NOAVB_VBH_REC_VALID) {
+        DEBUG ((EFI_D_ERROR,
+                "NoAVB VBH fallback: captured record mismatch record(slot=%u os=0x%x spl=0x%x) vs boot(slot=%u os=0x%x spl=0x%x); keeping live observed digest (len=%u)\n",
+                DynamicRecord.TargetSlot, DynamicRecord.OsVersion,
+                DynamicRecord.SecurityPatch, CurrentSlotIndex,
+                Data.SystemVersion, Data.SystemSecurityLevel,
+                mNoAvbVbmetaSize));
+      } else if (DynamicStatus == NOAVB_VBH_REC_INVALID) {
+        DEBUG ((EFI_D_ERROR,
+                "NoAVB VBH fallback: captured record is invalid/unreadable; keeping live observed digest (len=%u)\n",
+                mNoAvbVbmetaSize));
+      } else if ((Data.SystemVersion == PABL_NO_AVB_STOCK_VBH_OS_VERSION) &&
+                 (Data.SystemSecurityLevel == PABL_NO_AVB_STOCK_VBH_SECURITY_PATCH)) {
+        /* First install, zero record, same OS version/security patch. */
+        CopyMem (VbhDigest, mNoAvbStockVbhDigest, AVB_SHA256_DIGEST_SIZE);
+        mNoAvbVbmetaSize = PABL_NO_AVB_STOCK_VBH_SIZE;
+        HaveVbh = TRUE;
+        UseStockVbhBaseline = TRUE;
+      } else {
+        DEBUG ((EFI_D_ERROR,
+                "NoAVB VBH fallback: no capture record and static baseline mismatches boot (baseline os=0x%x spl=0x%x; boot os=0x%x spl=0x%x); keeping live observed digest (len=%u)\n",
+                PABL_NO_AVB_STOCK_VBH_OS_VERSION,
+                PABL_NO_AVB_STOCK_VBH_SECURITY_PATCH,
+                Data.SystemVersion, Data.SystemSecurityLevel,
+                mNoAvbVbmetaSize));
+      }
+    }
+  }
+#endif
+
   if (HaveVbh) {
     CopyMem (mNoAvbVbhDigest, VbhDigest, AVB_SHA256_DIGEST_SIZE);
     mNoAvbVbhValid = TRUE;
@@ -1691,10 +1943,22 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   BytesToHexLower (RotSha256, sizeof (RotSha256), RotHex, sizeof (RotHex));
 
   DEBUG ((EFI_D_ERROR,
-          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u PkSrc=%a OsVer=0x%x SPL=0x%x HaveAvbFtr=%u BootPkMatch=%u)\n",
+          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u PkSrc=%a OsVer=0x%x SPL=0x%x HaveAvbFtr=%u BootPkMatch=%u StockVbh=%u)\n",
           Data.Color, Data.IsUnlocked, Data.PublicKeyLength, PkSource,
           Data.SystemVersion, Data.SystemSecurityLevel, HaveAvbFtr,
-          BootPkMatchesOem));
+          BootPkMatchesOem, UseStockVbhBaseline));
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
+  if (UseStockVbhBaseline) {
+    DEBUG ((EFI_D_ERROR,
+            "NoAVB KeyMint: VbhSource=%a (len=%u slices=%u)\n",
+            UseDynamicStockVbh ? "stock-avb-chain-dynamic" : "stock-avb-chain-static-first-install",
+            mNoAvbVbmetaSize, UseDynamicStockVbh ? DynamicRecord.SliceCount : 4U));
+  } else if (!UseRealOrange) {
+    DEBUG ((EFI_D_ERROR,
+            "NoAVB KeyMint: VbhSource=live-observed-fallback (len=%u)\n",
+            mNoAvbVbmetaSize));
+  }
+#endif
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: PkSha256=%a\n", PkHex));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: RotSha256=%a\n", RotHex));
 

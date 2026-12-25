@@ -40,6 +40,13 @@
     "fastboot_hotkey": "vol_up_down",
     "boot_hw_wdog_guard": true
   },
+  "no_avb_vbh": {
+    "digest_sha256": "9f19a3374426126239c565ceccf1bd496bb572832c4c5bc187f4860f68930ad4",
+    "vbmeta_chain_size": 18496,
+    "os_version": 245760,
+    "security_patch": 2475,
+    "source": "First-install-only static fallback for OS 4.0.5.0.XOCCNXM (2026-11 patch): stock DADA chain vbmeta(10240) + boot(2368) + recovery(2240) + vbmeta_system(3648). OTA migration captures the target stock chain into pabl_noavb_vbh (misc+0x3000); after a manual firmware change run 'pabld capture-vbh' with the new unmodified stock images."
+  },
   "verify": {
     "expected_resolution": [1200, 2670],
     "smbios_tokens": ["Xiaomi", "Xiaomi 15", "dada"],

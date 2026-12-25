@@ -1782,6 +1782,75 @@ def verify_gpt4_templates() -> dict:
     return results
 
 
+def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
+    """Verify the profile-controlled stock VBH baseline in the actual module.
+
+    The FD's FvMain is LZMA-compressed, so scanning the 4 MiB FD image for
+    strings or digest bytes is a false negative. Inspect the decompressed
+    LinuxLoader PE32 section instead; that is where AvbLib/VerifiedBoot.c is
+    linked. The marker proves the baseline code was built in, while the 32-byte
+    digest and its encoded total length must be present in the same PE.
+    """
+    marker = b"NoAVB KeyMint: VbhSource="
+    dynamic_marker = b"stock-avb-chain-dynamic"
+    static_marker = b"stock-avb-chain-static-first-install"
+    live_marker = b"live-observed-fallback"
+    invalid_marker = b"captured record is invalid/unreadable"
+    outer, inner, _ = extract_inner_fv(fd_bytes)
+    del outer
+    linuxloader = next((f for f in inner["files"] if f["ui"] == "LinuxLoader"), None)
+    assert linuxloader is not None, f"{img_path.name}: decompressed LinuxLoader missing"
+    pe_sec = next((s for s in linuxloader["sections"] if s["type"] in (0x10, 0x12)), None)
+    assert pe_sec is not None, f"{img_path.name}: LinuxLoader has no PE32/TE section"
+    pe = pe_sec["data"]
+    assert pe[:2] == b"MZ", f"{img_path.name}: LinuxLoader PE header invalid"
+    baseline = cfg.get("no_avb_vbh")
+    if baseline is None:
+        assert marker not in pe and dynamic_marker not in pe and static_marker not in pe, (
+            f"{img_path.name}: NO_AVB stock VBH baseline compiled without profile opt-in"
+        )
+        return {
+            "enabled": False,
+            "checked_image": "decompressed LinuxLoader PE32",
+            "marker_present": False,
+        }
+    digest = bytes.fromhex(baseline["digest_sha256"])
+    size = int(baseline["vbmeta_chain_size"])
+    os_version = baseline.get("os_version")
+    security_patch = baseline.get("security_patch")
+    assert isinstance(os_version, int) and not isinstance(os_version, bool) and 0 < os_version <= 0xFFFFFFFF, (
+        "Invalid no_avb_vbh profile: os_version"
+    )
+    assert isinstance(security_patch, int) and not isinstance(security_patch, bool) and 0 < security_patch <= 0xFFFFFFFF, (
+        "Invalid no_avb_vbh profile: security_patch"
+    )
+    assert len(digest) == 32 and any(digest) and 0 < size <= 0xFFFFFFFF, "Invalid no_avb_vbh profile"
+    assert marker in pe and dynamic_marker in pe and static_marker in pe and live_marker in pe, (
+        f"{img_path.name}: NO_AVB dynamic/first-install-static/live-fallback source markers missing from LinuxLoader PE"
+    )
+    assert invalid_marker in pe, (
+        f"{img_path.name}: NO_AVB record invalid/unreadable fallback diagnostic marker missing from LinuxLoader PE"
+    )
+    assert digest in pe, (
+        f"{img_path.name}: NO_AVB stock VBH digest {digest.hex()} not embedded in LinuxLoader PE"
+    )
+    assert size <= 0xFFFF and has_arm64_movz_imm16(pe, size), (
+        f"{img_path.name}: NO_AVB stock VBH chain size {size} not embedded as AArch64 MOVZ in LinuxLoader PE"
+    )
+    return {
+        "enabled": True,
+        "checked_image": "decompressed LinuxLoader PE32",
+        "digest_sha256": digest.hex(),
+        "vbmeta_chain_size": size,
+        "os_version": os_version,
+        "security_patch": security_patch,
+        "marker_present": True,
+        "size_embedded": True,
+        "version_gate_embedded": True,
+        "invalid_record_live_fallback_embedded": True,
+    }
+
+
 def verify_single_device(cfg: dict, out_root: Path, variant: str) -> dict:
     soc = cfg["soc"]
     device = cfg["device"]
@@ -1796,8 +1865,10 @@ def verify_single_device(cfg: dict, out_root: Path, variant: str) -> dict:
 
     fd_path = product_out / "intermediates" / fd_name
     assert fd_path.is_file(), f"Missing intermediate FD: {fd_path}"
-    fd_sha = sha256_bytes(fd_path.read_bytes())
+    fd_bytes = fd_path.read_bytes()
+    fd_sha = sha256_bytes(fd_bytes)
     assert fd_sha == img_res["fd_sha256"], f"{fd_name} does not match {img_name} FD payload"
+    noavb_vbh_res = verify_noavb_vbh(img_path, cfg, fd_bytes)
 
     vcfg = cfg["verify"]
     report = {
@@ -1812,6 +1883,7 @@ def verify_single_device(cfg: dict, out_root: Path, variant: str) -> dict:
             "size": fd_path.stat().st_size,
             "sha256": fd_sha,
         },
+        "no_avb_vbh": noavb_vbh_res,
     }
     if vcfg.get("check_sec_finder_unit", False):
         report["sec_finder_unit"] = verify_tb522_sec_protocol_finder()

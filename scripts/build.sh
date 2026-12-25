@@ -287,6 +287,18 @@ python3 "${REPO_WIN}/scripts/gen_pabl_i18n.py" \
     --ids-out "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Include/Library/PablI18nIds.h" \
     --data-out "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/PablI18nLib/PablI18nData.h"
 
+echo "[0.75/6] Generating NO_AVB stock VBH baseline header from device profile..."
+VBH_HDR_TMP="${WORK_DIR}/NoAvbStockVbh.h.tmp"
+VBH_HDR_DST="${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h"
+python3 "${REPO_WIN}/scripts/gen_noavb_vbh_header.py" \
+    --device "${DEVICE_SPEC}" --out "${VBH_HDR_TMP}"
+if [ ! -f "${VBH_HDR_DST}" ] || ! cmp -s "${VBH_HDR_TMP}" "${VBH_HDR_DST}"; then
+    cp -f "${VBH_HDR_TMP}" "${VBH_HDR_DST}"
+    echo "      Updated NoAvbStockVbh.h ($(grep -E 'PABL_NO_AVB_STOCK_VBH_(ENABLED|SIZE|OS_VERSION|SECURITY_PATCH)' "${VBH_HDR_TMP}" | tr '\n' ' '))."
+else
+    echo "      NoAvbStockVbh.h unchanged."
+fi
+
 if [ "${NEED_CLEAN}" -eq 1 ]; then
     echo "[1/6] Clean sync: Silicon/QC/${CFG_SILICON}, ${CFG_PACKAGE}, QcomModulePkg (${CLO_ABL_TAG}), Build/${CFG_PACKAGE}, and src_overlay..."
     if [ "${CFG_SILICON_SEED_FROM}" = "git_checkout" ]; then

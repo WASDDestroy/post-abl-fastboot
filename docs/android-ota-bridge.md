@@ -17,8 +17,9 @@
   - `tb522`（`mojito` / `TB522FU` / `lenovo-tb522`）：`vbmeta_a`（LBA `137946..137961`）、`pvmfw_a`（LBA `217754..218009`）、`pvmfw_b`（LBA `428308..428563`）。
   - `haotian`（`Xiaomi 15 Pro` / `haotian` / `2410DPN6CC` / `xiaomi-haotian`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
   - `dada`（`Xiaomi 15` / `dada` / `24129PN74C` / `24129PN74G` / `24129PN74I` / `xiaomi-dada`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
+  - `warsaw`（`Redmi K90 Ultra` / `warsaw` / `M332BF` / `xiaomi-warsaw`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
   - 其他未建档机型在 `gpt_holes=auto` 下自动设为空洞表（`gpt_holes=0`），跳过 LUN4 整盘校验与洞 loop 创建。
-- 也支持显式指定 `gpt_holes=tb522`、`gpt_holes=haotian`、`gpt_holes=dada`、自定义 `gpt_holes=name:first_lba:num_lbas[:selinux_ctx],...` 或 `gpt_holes=none`；语法校验失败时守护进程保持 fail-closed，禁止放行 `MIGRATE`。
+- 也支持显式指定 `gpt_holes=tb522`、`gpt_holes=haotian`、`gpt_holes=dada`、`gpt_holes=warsaw`、自定义 `gpt_holes=name:first_lba:num_lbas[:selinux_ctx],...` 或 `gpt_holes=none`；语法校验失败时守护进程保持 fail-closed，禁止放行 `MIGRATE`。
 - 平台 `by-name` 路径亦不再假定 `1d84000.ufshc`，而是运行时优先解析 `/dev/block/bootdevice/by-name` 及 `/dev/block/platform/soc/*.ufshc/by-name`。
 - 若设备无需钉住无校验启动链分区，支持配置 `pinned_partitions=none`，此时跳过 `pinned/` 与 `stock/slot_*/abl,xbl` 的基线检查及写回。
 

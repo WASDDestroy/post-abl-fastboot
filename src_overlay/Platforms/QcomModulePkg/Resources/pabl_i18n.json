@@ -135,8 +135,8 @@
     "max_cols": 22
   },
   "STR_FB_BANNER_FMT": {
-    "en": "Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)",
-    "zh": "Post-ABL Fastboot (PABL-FB) 适配 %a | 作者 WASDDestroy (Gemini 4 Series & DeepSeek v4.1 Flash 协助)"
+    "en": "Post-ABL Fastboot (PABL-FB) 适配%a 作者 ayaka_hunt（deepseek v4.1 flash 1214）",
+    "zh": "Post-ABL Fastboot (PABL-FB) 适配%a 作者 ayaka_hunt（deepseek v4.1 flash 1214）"
   },
   "STR_FB_KEY_HINT": {
     "en": "\nVolume up/down to browse menu, Power to select\n\n",
@@ -668,6 +668,10 @@
   "STR_TERMS_HINT": {
     "en": "\nUse Volume keys to select, Power key to confirm (Agree unlocks after 10s):\n",
     "zh": "\n请按音量键选择，按电源键确认（同意条款需等待 10 秒倒计时）：\n"
+  },
+  "STR_TERMS_SAVE_FAILED": {
+    "en": "\n! Failed to save acceptance to misc. Press Power on Agree to retry.\n",
+    "zh": "\n! 同意状态写入 misc 失败，请按电源键重试同意条款。\n"
   },
   "STR_TERMS_OPT_DECLINE": {
     "en": "Do not agree (Stock Restore Mode)",

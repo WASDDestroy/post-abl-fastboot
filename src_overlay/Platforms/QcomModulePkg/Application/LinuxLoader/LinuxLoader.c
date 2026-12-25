@@ -445,6 +445,56 @@ ConnectAllBlockDevices (VOID)
   }
 }
 
+//
+// Stock Xiaomi ABL 302 runs a CN/GL software check on every boot. When the
+// check fails it writes a "boot-recovery" BCB whose recovery command carries
+// "--show_version_mismatch" and resets, which traps the device in a recovery
+// loop that ends on the HyperOS version-mismatch screen. Recognise that
+// marker, clear the bootloader message and continue as a normal Android boot.
+//
+STATIC
+BOOLEAN
+ClearXiaomiVersionMismatchBcb (VOID)
+{
+  EFI_STATUS Status;
+  EFI_GUID Ptype = gEfiMiscPartitionGuid;
+  struct RecoveryMessage *Msg = NULL;
+  VOID *PartitionData = NULL;
+  UINT32 PageSize;
+
+  if (CheckRootDeviceType () == NAND) {
+    return FALSE;
+  }
+
+  GetPageSize (&PageSize);
+  Status = ReadFromPartition (&Ptype, (VOID **)&PartitionData, (PageSize * 2));
+  if (EFI_ERROR (Status) || PartitionData == NULL) {
+    DEBUG ((EFI_D_ERROR,
+            "LinuxLoader: read misc for version-mismatch BCB failed: %r\n",
+            Status));
+    return FALSE;
+  }
+
+  Msg = (struct RecoveryMessage *)PartitionData;
+  Msg->Command[sizeof (Msg->Command) - 1] = '\0';
+  Msg->Recovery[sizeof (Msg->Recovery) - 1] = '\0';
+
+  if (AsciiStrnCmp (Msg->Command, RECOVERY_BOOT_RECOVERY,
+                    AsciiStrLen (RECOVERY_BOOT_RECOVERY)) != 0 ||
+      AsciiStrStr (Msg->Recovery, "--show_version_mismatch") == NULL) {
+    FreePool (PartitionData);
+    return FALSE;
+  }
+
+  Msg->Command[0] = '\0';
+  Msg->Recovery[0] = '\0';
+  Status = WriteToPartition (&Ptype, Msg, sizeof (*Msg));
+  DEBUG ((EFI_D_WARN,
+          "LinuxLoader: cleared stock ABL version-mismatch BCB: %r\n", Status));
+  FreePool (PartitionData);
+  return TRUE;
+}
+
 EFI_STATUS EFIAPI  __attribute__ ( (no_sanitize ("safe-stack")))
 LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 {
@@ -647,6 +697,12 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     DEBUG ((EFI_D_WARN,
             "LinuxLoader: detected Recovery boot from StockABL handoff\n"));
     BootIntoRecovery = TRUE;
+  }
+
+  if (BootIntoRecovery && ClearXiaomiVersionMismatchBcb ()) {
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: ignoring StockABL version-mismatch recovery\n"));
+    BootIntoRecovery = FALSE;
   }
 
   if (BootIntoRecovery && (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU)) {

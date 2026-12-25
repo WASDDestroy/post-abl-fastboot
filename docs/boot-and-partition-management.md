@@ -6,7 +6,7 @@
 
 ## BDS 与 Fastboot 菜单启动链路
 
-BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入带有二级 `Reboot >` 子菜单、`RPMB Operations >` 子菜单、`Toggle Primary Boot OS` 开关与 `Language: EN / 中文` 语言切换项的 Fastboot UI。主菜单提供 `START`、`Reboot >`、`RPMB Operations >`、`Toggle Primary Boot OS` 与 `Language: EN / 中文` 五项，全部冷重启及电源控制统一收归至 `Reboot >` 二级菜单（`PABL-FB`、`Bootloader`、`Recovery`、`FastbootD`、`Android`、`ESP`、`EDL`、`Power Off`、`Back`），RPMB 状态与解锁操作统一收归至 `RPMB Operations >` 二级菜单；切换二级菜单时仅局部重绘顶部选项栏，保留中部设备信息与底部 1/3 调试日志窗口。菜单顶部的提示语为 `Post-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)` / `Volume up/down to browse menu, Power to select`（支持随 `UiLanguage` 切换为简体中文），其中 `DrawUI.c` 通过 `DrawMenuWithColorSpans()` 对 `Gemini` 按字符执行 `#4796E3` 到 `#9177C7` 的逐字 RGB 渐变重绘，并对 `DeepSeek` 使用 `#4D6BFE` 纯色重绘。
+BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入带有二级 `Reboot >` 子菜单、`RPMB Operations >` 子菜单、`Toggle Primary Boot OS` 开关与 `Language: EN / 中文` 语言切换项的 Fastboot UI。主菜单提供 `START`、`Reboot >`、`RPMB Operations >`、`Toggle Primary Boot OS` 与 `Language: EN / 中文` 五项，全部冷重启及电源控制统一收归至 `Reboot >` 二级菜单（`PABL-FB`、`Bootloader`、`Recovery`、`FastbootD`、`Android`、`ESP`、`EDL`、`Power Off`、`Back`），RPMB 状态与解锁操作统一收归至 `RPMB Operations >` 二级菜单；切换二级菜单时仅局部重绘顶部选项栏，保留中部设备信息与底部 1/3 调试日志窗口。菜单顶部的提示语为 `Post-ABL Fastboot (PABL-FB) 适配%a 作者 ayaka_hunt（deepseek v4.1 flash 1214）` / `Volume up/down to browse menu, Power to select`（支持随 `UiLanguage` 切换为简体中文），其中 `DrawUI.c` 通过 `DrawMenuWithColorSpans()` 对 `deepseek` 使用 `#4D6BFE` 纯色重绘。
 
 ### 多语言支持与 24×24 点阵子集字库（`PablI18nLib`）
 

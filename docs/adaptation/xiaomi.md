@@ -2,12 +2,13 @@
 
 [返回 README](../../README.md) | [平台适配与底层补丁](../platform-adaptation.md) | [新设备适配完整指南](new-device-guide.md)
 
-本文档汇总高通平台小米设备的 PABL-FB 适配要点，以及已建档机型 Xiaomi 15 Pro（`sm8750/xiaomi-haotian`）、Xiaomi 15（`sm8750/xiaomi-dada`）与 Xiaomi 12S（`sm8475/xiaomi-mayfly`）的硬件规格、内存窗口、Post-ABL DXE 兼容性补丁细节、OTA 映射与验证清单。
+本文档汇总高通平台小米设备的 PABL-FB 适配要点，以及已建档机型 Xiaomi 15 Pro（`sm8750/xiaomi-haotian`）、Xiaomi 15（`sm8750/xiaomi-dada`）、Redmi K90 Ultra（`sm8750/xiaomi-warsaw`）与 Xiaomi 12S（`sm8475/xiaomi-mayfly`）的硬件规格、内存窗口、Post-ABL DXE 兼容性补丁细节、OTA 映射与验证清单。
 
 ## 已建档机型
 
 - `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）提取固件构建并在 HyperOS 4（`OS4.0.5.0.XOBCN`）真机上完成实测验证。已通过 PABL-FB 启动、NO_AVB 内核引导（集成 `OemPlatformLibXiaomi` 厂商扩展）、FBE 用户数据解密，以及在保留用户数据的前提下自由切换有 PABL 与无 PABL 状态。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
 - `sm8750/xiaomi-dada`（Xiaomi 15 / `dada` / 内部代号 `O3`，SM8750 / `PakalaPkg`）：基于 HyperOS 4 `OS4.0.5.0.XOCCNXM`（Android 17）提取固件构建并通过编译与静态校验（待实机验证）。具备 `1200x2670` LTPO CMD 模式屏幕适配（`Panel_O3_*` 与 `sprconfig_o3_*`）、`HWFence Shmem` 内存隔离、针对 `OS4.0.5.0.XOCCNXM` 驱动重新定位的 8 个 Post-ABL DXE 补丁、`OemPlatformLibXiaomi`、`android_ota` `dada` 三洞预设与 BootImg v4 输出。
+- `sm8750/xiaomi-warsaw`（Redmi K90 Ultra / `warsaw` / 型号 `M332BF`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS4.0.8.0.XHPCNXM`（Android 17）固件提取构建与静态校验，待实机验证。按 `haotian` 的 NO_AVB 适配流程完成：`supports_no_avb` 保持启用、`has_xiaomi_miproduct_noavb_patch=true`、保留 8 个 warsaw Post-ABL DXE 补丁、不加载 `GlinkDxe`、不跳过 `TzDxeLA`/TA 加载；配合 NO_AVB 三洞分区表使用（当前实机已刷入该 GPT）。具备 `1280x2772` LTPO CMD 模式屏幕适配（原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml`，原厂 `uefi.elf` 同时保留 `Panel_P11_*` 与 `Panel_P12X_*`）、`OemPlatformLibXiaomi`、`android_ota` `warsaw` 三洞预设（`gpt_holes=auto`）与 BootImg v4 输出。原厂 `uefi.elf` 无 `FontDxe`，复用纯 HII 驱动 `FontDxe`；`dtbo` 中 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，而 `xiaomi,panel-id='P12X B'`、`Panel_P12X` XML 与触摸 1280x2772 均指向 P12X，当前按 P12X 适配并列为待实机确认项。
 - `sm8475/xiaomi-mayfly`（Xiaomi 12S / `mayfly` / 内部代号 `L3S`，SM8475 / Cape / `WaipioPkg`）：基于 `FACTORY-MAYFLY-22.06.22_12.0` 工厂固件提取构建并在 HyperOS `OS3.0.3.0.VLTCNXM` 真机上完成全功能实测验证（PABL-FB 菜单引导、Super 健康检查、PM8350B QBG 实时电池电压显示、非 NO_AVB RPMB 隐藏与拦截、以及 AVB2 透传尾随引导进入 Android 均已确认正常工作）。本机是项目首台非 NO_AVB 机型的参考实现（`PcdPablNoAvbSupported = FALSE`，通过补丁跳过 Post-ABL 下的 TZ/TA 加载并彻底关掉 RPMB 读写与信息展示），且无 `DATAEXT`、`init_boot`、`pvmfw`、`system_dlkm` 分区，用于引导无 AVB 签名的宽容内核及 DSU 测试。具备 `1080x2400` AMOLED CMD 模式屏幕适配、原生 `FontDxe`、可配置 `PcdPablSuperRequiredPartitions` 健康检查、无 `EXFG` / 免 `ProjectInfoDxe` 的原生只读 SPMI QBG 电量采样、8 个 Post-ABL DXE 二进制补丁与 BootImg v4 输出。
 
 ## 硬件与固件基线对比
@@ -83,6 +84,18 @@ HyperOS 4（如 `haotian` `OS4.0.5.0.XOBCN` 与 `dada` `OS4.0.5.0.XOCCNXM`）一
 - `PmicDxe.efi`（`@0x15DC8 -> 00008052c0035fd6`、`@0x1F9B4 -> 00008052c0035fd6`、`@0x1736C` 176 字节 AArch64 跳板）：适配 `OS4.0.5.0.XOCCNXM` 偏移，跳板绑定当前版本 `gBS`（`0x3CC18`）、`gEfiExFgProtocolGuid`（`0x35268`）与 `.data` 未引用缓存槽位（`0x3FE50`）。
 - `QcomChargerDxeLA.efi`（`@0x0DDF8 -> e0031faa`、`@0x0DE00 -> 22038052`）：跳过 `BATT_THERM` ADC 查询并固定返回 `25` °C。
 
+### Redmi K90 Ultra（`warsaw` / `OS4.0.8.0.XHPCNXM`）补丁偏移
+
+- `ClockDxe.efi`（`@0x040E4 -> 13000014`）：跳过 `Clock_DriverInit` 末尾的二次时钟重初始化循环。
+- `SPMIDxe.efi`（`@0x0157C -> 00008052c0035fd6`、`@0x02DC0 -> 00008052c0035fd6`）：拦截 SPMI 写路径并跳过 Post-ABL 二次初始化。
+- `QcomWDogDxe.efi`（`@0x02450 -> 00008052c0035fd6`）：跳过二次看门狗初始化。
+- `UsbConfigDxe.efi`（`@0x03FE4 -> 6e000014`、`@0x04BF8 -> 09000014`）：跳过二次 USB IOMMU 绑定并在 `ExitBootServices` 时保留 USB0 控制器状态。
+- `EXFG.efi`（`@0x01828 -> 0b000014`）：跳过电荷泵 I2C 写初始化，保留只读 I2C 遥测。
+- `UFSDxe.efi`（`@0x0AFA8 -> 210080d2fe050094`、`@0x12050 -> e00313aa0100805254fcff9703000014`、`@0x1BCCC -> 00008052c0035fd6`）：保留 ABL 初始化的 UFS 控制器状态并跳过二次 IOMMU / UFS 初始化。
+- `PmicDxe.efi`（`@0x15DB8 -> 00008052c0035fd6`、`@0x1F9A4 -> 00008052c0035fd6`、`@0x1735C` 176 字节 AArch64 跳板）：跳过二次 PMIC 初始化并对 SPMI 长写包装函数实施写保护；跳板将 `pm_chg_get_vbatt` 重定向到只读 `EXFG` 协议的 `EFI_GetOneVbat`，绑定 `gBS`（`0x3CCA8`）、`gEfiExFgProtocolGuid`（`0x35268`）与 `.data` 缓存槽位（`0x40FE8`）。
+- `QcomChargerDxeLA.efi`（`@0x0E218 -> e0031faa`、`@0x0E220 -> 22038052`）：跳过 `BATT_THERM` ADC 查询并固定返回 `25` °C。
+`warsaw` 的原厂 `uefi.elf` 无 `FontDxe`，按指南复用纯 HII `FontDxe`；原厂 `dtbo` 的 `qcom,dsi-default-panel` 指向通用 `nt37801_wqhd_plus_vid`，但 `xiaomi,panel-id='P12X B'`、原厂 `Panel_P12X_42_02_0a_dsc_cmd.xml` 与触摸坐标 `1280x2772` 均指向 P12X，当前按 P12X 适配并作为实机待确认项。
+
 > [!CAUTION]
 > **未经对目标版本原厂固件逆向验证前，严禁跨版本或跨机型直接套用 `SPMIDxe`、`PmicDxe`、`EXFG` 或 `QcomChargerDxeLA` 二进制补丁偏移；错误的 PMIC / SPMI 寄存器或 I2C 电荷泵写操作可能导致供电异常甚至永久损坏设备硬件。**
 >
@@ -101,9 +114,12 @@ fastboot boot output/target/product/sm8750/xiaomi-haotian/nosb_debug/images/uefi
 
 # Xiaomi 15 (dada)
 fastboot boot output/target/product/sm8750/xiaomi-dada/nosb_debug/images/uefi_dada_nosb_v4.img
+
+# Redmi K90 Ultra (warsaw)
+fastboot boot output/target/product/sm8750/xiaomi-warsaw/nosb_debug/images/uefi_warsaw_nosb_v4.img
 ```
 
-3. Android OTA Bridge（`android_ota`）说明：当 `/data/adb/pabl_ota/config.conf` 保持 `gpt_holes=auto`（或显式设为 `gpt_holes=haotian` / `gpt_holes=dada`）时，`pabld` 会按 `ro.product.device` / `ro.product.model` 自动启用对应三洞 LUN4 影子预设（两者均为 `vbmeta_a`: LBA `164998..165029` / 32 sectors，`pvmfw_a`: LBA `244822..245077` / 256 sectors，`pvmfw_b`: LBA `482444..482699` / 256 sectors），解决 NO_AVB 去除 `vbmeta_a`/`pvmfw_a`/`pvmfw_b` 后 `update_engine` 报错缺少分区的问题，并动态解析 `/dev/block/bootdevice/by-name`；同时针对 HyperOS 4 的 `update_engine_lazy` 懒加载服务架构与 KernelSU `ksu` 域权限，模块自动识别 `update_engine_lazy` / `update_engine_resident` 并通过 `LazyServiceRegistrar::forcePersist(true)` 保持私有命名空间钩子常驻，避免无客户端自动退出导致丢失影子设备。若无需钉住无校验 `abl`/`xbl`，建议将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
+3. Android OTA Bridge（`android_ota`）说明：当 `/data/adb/pabl_ota/config.conf` 保持 `gpt_holes=auto`（或显式设为 `gpt_holes=haotian` / `gpt_holes=dada` / `gpt_holes=warsaw`）时，`pabld` 会按 `ro.product.device` / `ro.product.model` 自动启用对应三洞 LUN4 影子预设（三者均为 `vbmeta_a`: LBA `164998..165029` / 32 sectors，`pvmfw_a`: LBA `244822..245077` / 256 sectors，`pvmfw_b`: LBA `482444..482699` / 256 sectors），解决 NO_AVB 去除 `vbmeta_a`/`pvmfw_a`/`pvmfw_b` 后 `update_engine` 报错缺少分区的问题，并动态解析 `/dev/block/bootdevice/by-name`；同时针对 HyperOS 4 的 `update_engine_lazy` 懒加载服务架构与 KernelSU `ksu` 域权限，模块自动识别 `update_engine_lazy` / `update_engine_resident` 并通过 `LazyServiceRegistrar::forcePersist(true)` 保持私有命名空间钩子常驻，避免无客户端自动退出导致丢失影子设备。若无需钉住无校验 `abl`/`xbl`，建议将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
 
 ## 实机验证与待测记录
 
@@ -118,6 +134,7 @@ fastboot boot output/target/product/sm8750/xiaomi-dada/nosb_debug/images/uefi_da
 
 - Xiaomi 15（`dada`）真机 `fastboot boot` 内存引导与 `Panel_O3_36_02_0b_ltpo_dsc_cmd.xml` / `Panel_O3_42_0d_0a_ltpo_dsc_cmd.xml`（`1200x2670`）亮屏及菜单显示排版。
 - Xiaomi 15（`dada`）在 `OS4.0.5.0.XOCCNXM` 下 `TrailingBoot` NO_AVB 引导、FBE `/data` 解密及 `android_ota` `dada` 三洞预设实机 OTA 迁移验证。
+- Redmi K90 Ultra（`warsaw` / `OS4.0.8.0.XHPCNXM`，实机已刷入 3.0.302 系统 ABL/XBL 与 NO_AVB 三洞分区表）按 haotian 的 NO_AVB 流程进行真机 `fastboot boot` 内存引导，验证 `1280x2772` P12X 面板亮屏与菜单排版、`HWFence Shmem` 及 `android_ota` `warsaw` 三洞预设；另需确认 `dtbo` 默认面板指针仍指向 `nt37801` 时系统实际点亮的面板。
 - `EXFG` 只读 `EFI_GetOneVbat` 经 `PmicDxe` 跳板在 Fastboot 菜单中上报的实时电池电压精度及 `UFS` / `USB` 在 Post-ABL 下的热插拔与高速传输稳定性。
 - 按键驱动（`ButtonsDxe` 音量上下键与电源键）响应、`Vol Up + Vol Down`（`SCAN_ESC`）冷启动/重启进入 PABL-FB 快捷键实机触发时机，及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性细节。
 
@@ -129,11 +146,15 @@ bash scripts/build.sh --device sm8750/xiaomi-haotian
 
 # Xiaomi 15 (dada)
 bash scripts/build.sh --device sm8750/xiaomi-dada
+
+# Redmi K90 Ultra (warsaw)
+bash scripts/build.sh --device sm8750/xiaomi-warsaw
 ```
 
 ```powershell
 python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-haotian
 python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-dada
+python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-warsaw
 python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 ```
 
@@ -188,6 +209,15 @@ python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
    - AVB2 透传默认且强制锁定开启，`fastboot oem avb2-passthrough 0`、`fastboot oem noavb-orange 1` 会被拒绝；`LoadImageAndAuth()` 返回 `EFI_SECURITY_VIOLATION`，`ShouldStripFirstStageAvb()` 恒为 `FALSE`，`fastboot getvar noavb-supported` 返回 `no`。
    - `LoadImageAvb2Passthrough()` 通过 `LoadImageNoAuth()` 加载尾随或 `fastboot boot` 传入的无签名 `boot.img`、`vendor_boot` 与 `dtbo`，跳过 KeyMint/SPU/FRS/Milestone 二次注入，并原样合并透传原厂 ABL 的 FDT、cmdline 与 bootconfig，保留 `boot.img` cmdline 中的宽容参数以兼容 DSU 测试。
    - 针对本机 `super` 动态分区中不含 `system_dlkm` 的情况，通过 `gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions|"odm,product,system,system_ext,vendor,vendor_dlkm"` 按机型声明必检分区清单。
+
+### Redmi K90 Ultra（`warsaw`）按 haotian 的 NO_AVB 流程适配
+
+`warsaw` 复用 `xiaomi-haotian` 的 NO_AVB 适配流程，关键配置：
+
+- `config/devices/sm8750/xiaomi-warsaw.json`：`oem_profile.supports_no_avb: true`、`has_xiaomi_miproduct_noavb_patch: true`，`verify.omitted_dxe_guids` 仅保留 `GlinkDxe`。
+- `PcdsFixedAtBuild.dsc.inc`：不覆盖 `PcdPablNoAvbSupported`，沿用平台默认启用 NO_AVB。
+- `TzDxeLA.efi` 使用原厂未修改的二进制；8 个 warsaw Post-ABL DXE 补丁保持既有 warsaw 偏移（见上文 warsaw 补丁偏移）。
+- 配合 NO_AVB 三洞分区表使用（`OUT\分区表\NO_AVB`），不要求原厂 `vbmeta_a` / `pvmfw_*`。
 
 ### Xiaomi 12S（`mayfly` / `FACTORY-MAYFLY-22.06.22_12.0`）DXE 补丁偏移（共 8 个驱动）
 

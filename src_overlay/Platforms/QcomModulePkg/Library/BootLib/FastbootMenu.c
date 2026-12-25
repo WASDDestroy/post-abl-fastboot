@@ -242,6 +242,7 @@ STATIC FASTBOOT_MENU_PAGE_ID mReturnFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
 STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
     {"Gemini", 0x4796E3U, 0x9177C7U},
     {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
+    {"deepseek", 0x4D6BFEU, 0x4D6BFEU},
 };
 
 STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {

@@ -116,8 +116,12 @@ STATIC BOOLEAN mLicenseTermsDeclined = FALSE;
 STATIC BOOLEAN mScreenLogTempSuppressed = FALSE;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
+/* Secondary copy kept in the unused tail of the 4 MiB misc partition so a
+ * wiped primary block can be recovered on the next boot. */
+#define POST_ABL_MISC_MIRROR_OFFSET 0x3F0000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
 #define POST_ABL_MISC_VERSION  1U
+#define POST_ABL_MISC_WRITE_ATTEMPTS 3U
 
 typedef struct {
   UINT32 Magic;
@@ -138,6 +142,19 @@ typedef struct {
 STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
 STATIC_ASSERT (sizeof (PABL_UPDATE_HINT) == 128, "PABL_UPDATE_HINT size mismatch");
 STATIC_ASSERT (OFFSET_OF (PABL_UPDATE_HINT, Crc32) == 124, "PABL_UPDATE_HINT Crc32 offset mismatch");
+
+STATIC EFI_STATUS
+WritePostAblMiscCfg (
+  IN UINT8   PrimaryBootTarget,
+  IN UINT8   OneShotAction,
+  IN BOOLEAN ScreenLogDisplay,
+  IN BOOLEAN RecordEarlyKlog,
+  IN UINT8   UiLanguage,
+  IN UINT8   BootWdogMode,
+  IN BOOLEAN Avb2Passthrough,
+  IN BOOLEAN NoAvbOrangeMode,
+  IN BOOLEAN LicenseTermsAccepted
+  );
 
 STATIC VOID
 ApplyScreenLogDisplaySetting (
@@ -213,6 +230,186 @@ LocateMiscPartitionBlkIo (
   return EFI_SUCCESS;
 }
 
+STATIC VOID
+LogPostAblMiscBcb (
+  IN EFI_BLOCK_IO_PROTOCOL *BlkIo
+  )
+{
+  UINT32 BlockSize;
+  UINT8  *Buf;
+  CHAR8  Cmd[33];
+  UINTN  i;
+
+  BlockSize = BlkIo->Media->BlockSize;
+  if (BlockSize == 0) {
+    return;
+  }
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return;
+  }
+  if (!EFI_ERROR (BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, 0, BlockSize, Buf))) {
+    for (i = 0; i < 32; i++) {
+      Cmd[i] = (Buf[i] >= 0x20 && Buf[i] < 0x7F) ? (CHAR8)Buf[i] : '.';
+    }
+    Cmd[32] = '\0';
+    DEBUG ((EFI_D_WARN, "Post-ABL misc BCB[0..31]='%a'\n", Cmd));
+  }
+  FreePool (Buf);
+}
+
+STATIC EFI_STATUS
+ReadMiscCfgAtOffset (
+  IN  EFI_BLOCK_IO_PROTOCOL *BlkIo,
+  IN  UINTN                 Offset,
+  OUT POST_ABL_MISC_CFG     *OutCfg
+  )
+{
+  EFI_STATUS Status;
+  UINT32     BlockSize;
+  EFI_LBA    Lba;
+  UINTN      OffsetInBlock;
+  UINT8      *Buf;
+  UINT32     CalcCrc = 0;
+
+  BlockSize = BlkIo->Media->BlockSize;
+  if (BlockSize == 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  Lba = (EFI_LBA)(Offset / BlockSize);
+  OffsetInBlock = Offset % BlockSize;
+  if (OffsetInBlock + sizeof (*OutCfg) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (!EFI_ERROR (Status)) {
+    CopyMem (OutCfg, Buf + OffsetInBlock, sizeof (*OutCfg));
+  }
+  FreePool (Buf);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "ReadMiscCfgAtOffset: ReadBlocks at 0x%x failed: %r\n", Offset, Status));
+    return Status;
+  }
+
+  if (OutCfg->Magic != POST_ABL_MISC_MAGIC ||
+      OutCfg->Version != POST_ABL_MISC_VERSION) {
+    return EFI_NOT_FOUND;
+  }
+
+  Status = gBS->CalculateCrc32 (OutCfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &CalcCrc);
+  if (EFI_ERROR (Status) || CalcCrc != OutCfg->Crc32) {
+    DEBUG ((EFI_D_ERROR,
+            "Post-ABL misc cfg CRC mismatch at 0x%x (got 0x%08x, expected 0x%08x)\n",
+            Offset,
+            CalcCrc,
+            OutCfg->Crc32));
+    return EFI_CRC_ERROR;
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_STATUS
+WriteMiscCfgAtOffset (
+  IN EFI_BLOCK_IO_PROTOCOL *BlkIo,
+  IN UINTN                 Offset,
+  IN POST_ABL_MISC_CFG     *Cfg
+  )
+{
+  EFI_STATUS Status;
+  UINT32     BlockSize;
+  EFI_LBA    Lba;
+  UINTN      OffsetInBlock;
+  UINT8      *Buf;
+  UINT8      *VerifyBuf;
+  UINT32     Attempt;
+
+  BlockSize = BlkIo->Media->BlockSize;
+  if (BlockSize == 0) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  Lba = (EFI_LBA)(Offset / BlockSize);
+  OffsetInBlock = Offset % BlockSize;
+  if (OffsetInBlock + sizeof (*Cfg) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  VerifyBuf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL || VerifyBuf == NULL) {
+    if (Buf != NULL) {
+      FreePool (Buf);
+    }
+    if (VerifyBuf != NULL) {
+      FreePool (VerifyBuf);
+    }
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (EFI_ERROR (Status)) {
+    ZeroMem (Buf, BlockSize);
+  }
+  CopyMem (Buf + OffsetInBlock, Cfg, sizeof (*Cfg));
+
+  /* Write, flush and read back; UFS can swallow a write that is not
+   * committed, so verify the exact struct byte-for-byte and retry. */
+  for (Attempt = 0U; Attempt < POST_ABL_MISC_WRITE_ATTEMPTS; Attempt++) {
+    Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "WriteMiscCfgAtOffset: WriteBlocks at 0x%x failed (attempt %u): %r\n",
+              Offset, Attempt + 1U, Status));
+      continue;
+    }
+
+    if (BlkIo->FlushBlocks != NULL) {
+      Status = BlkIo->FlushBlocks (BlkIo);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR,
+                "WriteMiscCfgAtOffset: FlushBlocks at 0x%x failed (attempt %u): %r\n",
+                Offset, Attempt + 1U, Status));
+        continue;
+      }
+    }
+
+    Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, VerifyBuf);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "WriteMiscCfgAtOffset: verify ReadBlocks at 0x%x failed (attempt %u): %r\n",
+              Offset, Attempt + 1U, Status));
+      continue;
+    }
+
+    if (CompareMem (VerifyBuf + OffsetInBlock, Cfg, sizeof (*Cfg)) == 0) {
+      DEBUG ((EFI_D_WARN,
+              "WriteMiscCfgAtOffset: stored cfg at misc+0x%x (terms=%u oneshot=%u crc=0x%08x attempt=%u)\n",
+              Offset,
+              Cfg->LicenseTermsAccepted ? 1U : 0U,
+              Cfg->OneShotAction,
+              Cfg->Crc32,
+              Attempt + 1U));
+      FreePool (VerifyBuf);
+      FreePool (Buf);
+      return EFI_SUCCESS;
+    }
+
+    DEBUG ((EFI_D_ERROR,
+            "WriteMiscCfgAtOffset: read-back mismatch at 0x%x (attempt %u)\n",
+            Offset, Attempt + 1U));
+  }
+
+  FreePool (VerifyBuf);
+  FreePool (Buf);
+  return EFI_DEVICE_ERROR;
+}
+
 STATIC EFI_STATUS
 ReadPostAblMiscCfg (
   OUT UINT8   *OutPrimaryBootTarget,
@@ -228,12 +425,7 @@ ReadPostAblMiscCfg (
 {
   EFI_STATUS            Status;
   EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
-  UINT32                BlockSize;
-  EFI_LBA               Lba;
-  UINTN                 OffsetInBlock;
-  UINT8                 *Buf = NULL;
   POST_ABL_MISC_CFG     Cfg;
-  UINT32                CalcCrc = 0;
 
   if (OutPrimaryBootTarget != NULL) {
     *OutPrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
@@ -268,40 +460,46 @@ ReadPostAblMiscCfg (
     return Status;
   }
 
-  BlockSize = BlkIo->Media->BlockSize;
-  Lba = POST_ABL_MISC_OFFSET / BlockSize;
-  OffsetInBlock = POST_ABL_MISC_OFFSET % BlockSize;
-  if (OffsetInBlock + sizeof (POST_ABL_MISC_CFG) > BlockSize ||
-      Lba > BlkIo->Media->LastBlock) {
-    return EFI_BAD_BUFFER_SIZE;
-  }
+  LogPostAblMiscBcb (BlkIo);
 
-  Buf = AllocateZeroPool (BlockSize);
-  if (Buf == NULL) {
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  Status = ReadMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
   if (EFI_ERROR (Status)) {
-    FreePool (Buf);
-    return Status;
-  }
+    EFI_STATUS MirrorStatus;
 
-  CopyMem (&Cfg, Buf + OffsetInBlock, sizeof (Cfg));
-  FreePool (Buf);
+    DEBUG ((EFI_D_WARN,
+            "Post-ABL misc cfg primary at 0x%x unavailable (%r); trying mirror at 0x%x\n",
+            POST_ABL_MISC_OFFSET,
+            Status,
+            POST_ABL_MISC_MIRROR_OFFSET));
+    MirrorStatus = ReadMiscCfgAtOffset (BlkIo, POST_ABL_MISC_MIRROR_OFFSET, &Cfg);
+    if (EFI_ERROR (MirrorStatus)) {
+      DEBUG ((EFI_D_ERROR,
+              "Post-ABL misc cfg mirror at 0x%x unavailable (%r)\n",
+              POST_ABL_MISC_MIRROR_OFFSET,
+              MirrorStatus));
+      return Status;
+    }
 
-  if (Cfg.Magic != POST_ABL_MISC_MAGIC ||
-      Cfg.Version != POST_ABL_MISC_VERSION) {
-    return EFI_NOT_FOUND;
-  }
-
-  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &CalcCrc);
-  if (EFI_ERROR (Status) || CalcCrc != Cfg.Crc32) {
-    DEBUG ((EFI_D_ERROR,
-            "Post-ABL misc cfg CRC mismatch (got 0x%08x, expected 0x%08x)\n",
-            CalcCrc,
-            Cfg.Crc32));
-    return EFI_CRC_ERROR;
+    DEBUG ((EFI_D_WARN,
+            "Post-ABL misc cfg recovered from mirror (terms=%u); repairing primary\n",
+            Cfg.LicenseTermsAccepted ? 1U : 0U));
+    /* Best-effort repair of the primary copy; the values parsed from the
+     * mirror are still used below even if the repair write fails. */
+    (VOID)WritePostAblMiscCfg ((Cfg.PrimaryBootEsp <= POST_ABL_PRIMARY_BOOT_ANDROID)
+                                   ? Cfg.PrimaryBootEsp
+                                   : POST_ABL_PRIMARY_BOOT_FASTBOOT,
+                               Cfg.OneShotAction,
+                               Cfg.DisableScreenLog == 0U,
+                               Cfg.RecordEarlyKlog != 0U,
+                               (Cfg.UiLanguage < PABL_UI_LANG_MAX)
+                                   ? Cfg.UiLanguage
+                                   : PABL_UI_LANG_EN,
+                               (Cfg.BootWdogMode <= POST_ABL_BOOT_WDOG_ON)
+                                   ? Cfg.BootWdogMode
+                                   : POST_ABL_BOOT_WDOG_DEFAULT,
+                               Cfg.Avb2Passthrough != 0U,
+                               Cfg.NoAvbOrangeMode != 0U,
+                               Cfg.LicenseTermsAccepted != 0U);
   }
 
   if (OutPrimaryBootTarget != NULL) {
@@ -358,11 +556,9 @@ WritePostAblMiscCfg (
   )
 {
   EFI_STATUS            Status;
+  EFI_STATUS            PrimaryStatus;
+  EFI_STATUS            MirrorStatus;
   EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
-  UINT32                BlockSize;
-  EFI_LBA               Lba;
-  UINTN                 OffsetInBlock;
-  UINT8                 *Buf = NULL;
   POST_ABL_MISC_CFG     Cfg;
   UINT8                 ClampedTarget;
   UINT8                 ClampedLang;
@@ -384,24 +580,6 @@ WritePostAblMiscCfg (
     return Status;
   }
 
-  BlockSize = BlkIo->Media->BlockSize;
-  Lba = POST_ABL_MISC_OFFSET / BlockSize;
-  OffsetInBlock = POST_ABL_MISC_OFFSET % BlockSize;
-  if (OffsetInBlock + sizeof (POST_ABL_MISC_CFG) > BlockSize ||
-      Lba > BlkIo->Media->LastBlock) {
-    return EFI_BAD_BUFFER_SIZE;
-  }
-
-  Buf = AllocateZeroPool (BlockSize);
-  if (Buf == NULL) {
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
-  if (EFI_ERROR (Status)) {
-    ZeroMem (Buf, BlockSize);
-  }
-
   ZeroMem (&Cfg, sizeof (Cfg));
   Cfg.Magic = POST_ABL_MISC_MAGIC;
   Cfg.Version = POST_ABL_MISC_VERSION;
@@ -416,20 +594,30 @@ WritePostAblMiscCfg (
   Cfg.LicenseTermsAccepted = LicenseTermsAccepted ? 1U : 0U;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
   if (EFI_ERROR (Status)) {
-    FreePool (Buf);
     return Status;
   }
 
-  CopyMem (Buf + OffsetInBlock, &Cfg, sizeof (Cfg));
-  Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
-  FreePool (Buf);
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR, "WritePostAblMiscCfg: WriteBlocks failed: %r\n", Status));
-    return Status;
+  PrimaryStatus = WriteMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
+  MirrorStatus = WriteMiscCfgAtOffset (BlkIo, POST_ABL_MISC_MIRROR_OFFSET, &Cfg);
+  if (EFI_ERROR (PrimaryStatus) && EFI_ERROR (MirrorStatus)) {
+    DEBUG ((EFI_D_ERROR,
+            "WritePostAblMiscCfg: failed to persist cfg to misc+0x%x (%r) and mirror 0x%x (%r)\n",
+            POST_ABL_MISC_OFFSET,
+            PrimaryStatus,
+            POST_ABL_MISC_MIRROR_OFFSET,
+            MirrorStatus));
+    return PrimaryStatus;
   }
-
-  if (BlkIo->FlushBlocks != NULL) {
-    BlkIo->FlushBlocks (BlkIo);
+  if (EFI_ERROR (PrimaryStatus)) {
+    DEBUG ((EFI_D_ERROR,
+            "WritePostAblMiscCfg: primary write failed (%r); mirror 0x%x written, primary will be repaired from mirror at next boot\n",
+            PrimaryStatus,
+            POST_ABL_MISC_MIRROR_OFFSET));
+  } else if (EFI_ERROR (MirrorStatus)) {
+    DEBUG ((EFI_D_WARN,
+            "WritePostAblMiscCfg: mirror write failed (%r); primary cfg at misc+0x%x is current\n",
+            MirrorStatus,
+            POST_ABL_MISC_OFFSET));
   }
 
   mPrimaryBootTargetCached = ClampedTarget;
@@ -516,6 +704,9 @@ ConsumePostAblOneShotAndInitCfg (
                                &NoAvbOrangeMode,
                                &LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_WARN,
+            "Post-ABL misc cfg unavailable (%r); using defaults\n",
+            Status));
     mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     mScreenLogDisplayCached = TRUE;
     mRecordEarlyKlogCached = FALSE;
@@ -543,6 +734,12 @@ ConsumePostAblOneShotAndInitCfg (
   mLicenseTermsAcceptedCached = LicenseTermsAccepted;
   PablI18nSetLanguage (UiLanguage);
   mPostAblCfgLoaded = TRUE;
+  DEBUG ((EFI_D_WARN,
+          "Post-ABL misc cfg loaded: primary=%u oneshot=%u terms=%u lang=%u\n",
+          PrimaryBootTarget,
+          OneShotAction,
+          LicenseTermsAccepted ? 1U : 0U,
+          UiLanguage));
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {
@@ -1820,10 +2017,11 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     Status = SetLicenseTermsAccepted (TRUE);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
-              "[Terms] Failed to persist acceptance to misc (%r), continuing in RAM\n",
+              "[Terms] Failed to persist acceptance to misc (%r); staying on terms screen\n",
               Status));
-      mLicenseTermsAcceptedCached = TRUE;
-      mPostAblCfgLoaded = TRUE;
+      mWaitForKeyRelease = TRUE;
+      ShowLicenseTermsPersistError (MsgInfo);
+      return;
     }
     SetLicenseTermsDeclined (FALSE);
     if (IsLicenseTermsLaunchedFromFastboot ()) {

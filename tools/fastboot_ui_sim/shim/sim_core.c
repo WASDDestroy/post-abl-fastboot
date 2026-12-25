@@ -1435,6 +1435,13 @@ EFI_STATUS InspectNoAvbOemRot (
     OutInfo->HasPublicKey = TRUE;
     OutInfo->FromOemPartition = TRUE;
     OutInfo->TrailingBootPkMatchesOem = TRUE;
+    OutInfo->HasVbh = TRUE;
+    OutInfo->VbhAllChainKeysMatch = TRUE;
+    OutInfo->VbhAlgorithmType = 2U;
+    OutInfo->VbhSliceCount = 4U;
+    OutInfo->VbhTotalSize = 17664U;
+    OutInfo->VbhCmdlineDigestLen = 32U;
+    snprintf (OutInfo->VbhSourceName, sizeof (OutInfo->VbhSourceName), "avb2-live-chain");
     return EFI_SUCCESS;
   }
   if (strcmp (gCfg.TrailingBootOemKey, "mismatch") == 0) {

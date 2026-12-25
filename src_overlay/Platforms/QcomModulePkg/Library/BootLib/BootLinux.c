@@ -96,12 +96,6 @@
 #include <Library/PcdLib.h>
 #include "NoAvbPreInitBlob.h"
 
-extern BOOLEAN
-GetNoAvbProvisionedVbmetaDigest (
-  OUT UINT8  *OutDigest32,
-  OUT UINT32 *OutVbmetaSize
-  );
-
 #ifndef DISABLE_KERNEL_PROTOCOL
 #include <Protocol/EFIKernelInterface.h>
 #endif
@@ -3377,11 +3371,12 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
         VDtbSizePageAligned+
         VRamdiskTablesizePageAligned);
 
-    if (mStockAblBootConfig != NULL && mStockAblBootConfigLen > 0) {
+    if ((mStockAblBootConfig != NULL && mStockAblBootConfigLen > 0) ||
+        ShouldStripFirstStageAvb (Info)) {
       UINTN MaxMergedLen = (UINTN)BootParamlistPtr->VendorBootconfigSize +
                            (UINTN)mStockAblBootConfigLen +
                            (UINTN)BootParamlistPtr->FinalBootConfigLen +
-                           1024U;
+                           1536U;
       CHAR8 *MergedBc = AllocateZeroPool (MaxMergedLen);
       UINTN MergedLen = 0;
 
@@ -3407,6 +3402,94 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
                                       Info->BootIntoRecovery);
       }
 
+      if (ShouldStripFirstStageAvb (Info)) {
+        BOOLEAN     RealOrange = IsNoAvbRealOrangeActive ();
+        CONST CHAR8 *VbStateLine =
+          RealOrange ? "androidboot.verifiedbootstate=orange"
+                     : "androidboot.verifiedbootstate=green";
+        CONST CHAR8 *KmLine = "androidboot.keymaster=1";
+        UINT8       CmdlineDigest[64];
+        UINT32      DigestLen = 0;
+        UINT32      VbmetaSize = 0;
+        CONST CHAR8 *HashAlg = "sha256";
+        BOOLEAN     HashtreeDisabled = FALSE;
+        BOOLEAN     VerificationDisabled = FALSE;
+        BOOLEAN     HaveVbhInfo;
+
+        AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                      VbStateLine, AsciiStrLen (VbStateLine),
+                                      FALSE);
+        AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                      KmLine, AsciiStrLen (KmLine),
+                                      FALSE);
+
+        HaveVbhInfo = GetNoAvbProvisionedVbmetaInfo (
+                        CmdlineDigest,
+                        sizeof (CmdlineDigest),
+                        &DigestLen,
+                        &VbmetaSize,
+                        &HashAlg,
+                        &HashtreeDisabled,
+                        &VerificationDisabled);
+
+        if (!VerificationDisabled) {
+          CONST CHAR8 *DevStateLine =
+            RealOrange ? "androidboot.vbmeta.device_state=unlocked"
+                       : "androidboot.vbmeta.device_state=locked";
+          CONST CHAR8 *AvbVerLine = "androidboot.vbmeta.avb_version=1.2";
+          CONST CHAR8 *VerityLine =
+            HashtreeDisabled ? "androidboot.veritymode=disabled"
+                             : "androidboot.veritymode=enforcing";
+          CONST CHAR8 *VerityManagedLine = "androidboot.veritymode.managed=yes";
+          CHAR8       HashAlgLine[64];
+
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        DevStateLine, AsciiStrLen (DevStateLine),
+                                        FALSE);
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        AvbVerLine, AsciiStrLen (AvbVerLine),
+                                        FALSE);
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        VerityLine, AsciiStrLen (VerityLine),
+                                        FALSE);
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        VerityManagedLine,
+                                        AsciiStrLen (VerityManagedLine),
+                                        FALSE);
+          AsciiSPrint (HashAlgLine, sizeof (HashAlgLine),
+                       "androidboot.vbmeta.hash_alg=%a",
+                       (HashAlg != NULL && HashAlg[0] != '\0') ? HashAlg : "sha256");
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        HashAlgLine, AsciiStrLen (HashAlgLine),
+                                        FALSE);
+
+          if (HaveVbhInfo && (DigestLen == 32U || DigestLen == 64U)) {
+            CHAR8 SizeLine[64];
+            CHAR8 DigestLine[192];
+            UINTN CurPos;
+
+            AsciiSPrint (SizeLine, sizeof (SizeLine),
+                         "androidboot.vbmeta.size=%u", VbmetaSize);
+            AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                          SizeLine, AsciiStrLen (SizeLine), FALSE);
+
+            AsciiSPrint (DigestLine, sizeof (DigestLine),
+                         "androidboot.vbmeta.digest=");
+            CurPos = AsciiStrLen (DigestLine);
+            for (UINTN Idx = 0;
+                 Idx < (UINTN)DigestLen && (CurPos + 3U) <= sizeof (DigestLine);
+                 Idx++) {
+              AsciiSPrint (DigestLine + CurPos, sizeof (DigestLine) - CurPos,
+                           "%02x", CmdlineDigest[Idx]);
+              CurPos += 2U;
+            }
+            AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                          DigestLine, AsciiStrLen (DigestLine),
+                                          FALSE);
+          }
+        }
+      }
+
       AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
                             mStockAblBootConfig, mStockAblBootConfigLen,
                             Info->BootIntoRecovery);
@@ -3416,60 +3499,6 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
         AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
                                       ForceNormal, AsciiStrLen (ForceNormal),
                                       FALSE);
-      }
-
-      if (ShouldStripFirstStageAvb (Info)) {
-        STATIC CONST CHAR8 * CONST NoAvbVbPropsGreen[] = {
-          "androidboot.verifiedbootstate=green",
-          "androidboot.keymaster=1",
-          "androidboot.vbmeta.device_state=locked",
-          "androidboot.vbmeta.avb_version=1.2",
-          "androidboot.vbmeta.hash_alg=sha256",
-        };
-        STATIC CONST CHAR8 * CONST NoAvbVbPropsOrange[] = {
-          "androidboot.verifiedbootstate=orange",
-          "androidboot.keymaster=1",
-          "androidboot.vbmeta.device_state=unlocked",
-          "androidboot.vbmeta.avb_version=1.2",
-          "androidboot.vbmeta.hash_alg=sha256",
-        };
-        CONST CHAR8 * CONST *NoAvbVbProps =
-          IsNoAvbRealOrangeActive () ? NoAvbVbPropsOrange : NoAvbVbPropsGreen;
-        UINTN NoAvbVbPropsCount =
-          IsNoAvbRealOrangeActive ()
-            ? ARRAY_SIZE (NoAvbVbPropsOrange)
-            : ARRAY_SIZE (NoAvbVbPropsGreen);
-        UINT8 VbhDigest[32];
-        UINT32 VbmetaSize = 0;
-
-        for (UINTN Idx = 0; Idx < NoAvbVbPropsCount; Idx++) {
-          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
-                                        NoAvbVbProps[Idx],
-                                        AsciiStrLen (NoAvbVbProps[Idx]),
-                                        FALSE);
-        }
-
-        if (GetNoAvbProvisionedVbmetaDigest (VbhDigest, &VbmetaSize)) {
-          CHAR8 SizeLine[64];
-          CHAR8 DigestLine[128];
-          UINTN CurPos;
-
-          AsciiSPrint (SizeLine, sizeof (SizeLine),
-                       "androidboot.vbmeta.size=%u", VbmetaSize);
-          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
-                                        SizeLine, AsciiStrLen (SizeLine), FALSE);
-
-          AsciiSPrint (DigestLine, sizeof (DigestLine),
-                       "androidboot.vbmeta.digest=");
-          CurPos = AsciiStrLen (DigestLine);
-          for (UINTN Idx = 0; Idx < sizeof (VbhDigest) && (CurPos + 3U) <= sizeof (DigestLine); Idx++) {
-            AsciiSPrint (DigestLine + CurPos, sizeof (DigestLine) - CurPos,
-                         "%02x", VbhDigest[Idx]);
-            CurPos += 2U;
-          }
-          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
-                                        DigestLine, AsciiStrLen (DigestLine), FALSE);
-        }
       }
 
       if (BootParamlistPtr->FinalBootConfig != NULL &&

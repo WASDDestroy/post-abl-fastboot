@@ -245,6 +245,19 @@ void pabl_sha256_final(pabl_sha256_ctx_t *ctx, uint8_t hash[32]);
 void pabl_sha256_hex(const uint8_t hash[32], char out_hex[65]);
 int  pabl_sha256_fd(int fd, uint64_t offset, uint64_t len, uint8_t hash[32]);
 
+typedef struct {
+    uint64_t state[8];
+    uint64_t bitlen_lo;
+    uint64_t bitlen_hi;
+    uint8_t  data[128];
+    size_t   datalen;
+} pabl_sha512_ctx_t;
+
+void pabl_sha512_init(pabl_sha512_ctx_t *ctx);
+void pabl_sha512_update(pabl_sha512_ctx_t *ctx, const void *data, size_t len);
+void pabl_sha512_final(pabl_sha512_ctx_t *ctx, uint8_t hash[64]);
+void pabl_sha512_hex(const uint8_t hash[64], char out_hex[129]);
+
 /* trailing_boot_host.c */
 typedef struct {
     uint64_t pure_payload_end;

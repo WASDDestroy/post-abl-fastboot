@@ -56,8 +56,13 @@ int pabld_handle_pre_ota(int target_slot, char *err, size_t err_sz);
 int pabld_handle_migrate(int target_slot, char *err, size_t err_sz);
 int pabld_handle_reload(size_t *out_loops, int *out_reinject_needed, char *err, size_t err_sz);
 
-/* NO_AVB dynamic VBH CLI */
+/* NO_AVB standard AOSP libavb VBH sync & CLI */
+int pabld_sync_noavb_vbh(const char *misc_override, const char *part_dir,
+                         const char *stock_root, int slot_mode, int force_write,
+                         char *err, size_t err_sz);
 int pabld_cmd_capture_vbh(int argc, char **argv);
+int pabld_cmd_compute_vbh(int argc, char **argv);
+int pabld_cmd_sync_vbh(int argc, char **argv);
 
 #ifdef __cplusplus
 }

@@ -291,7 +291,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot > EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem poweroff` | 调用 `ShutdownDevice()` 立即关闭设备电源（正常模式与拒绝条款后的恢复原厂模式均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
-| `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
+| `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态、标准 AOSP `libavb` 整链 VBH 来源/摘要/切片数与尾随内核公钥匹配状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
 | `fastboot oem wdog-test [status\|probe\|bite [ms]]` | 诊断 Gunyah Hypervisor 硬件看门狗 SMC（`0x86000005`..`0x86000008`）：`status` 查询状态，`probe` 非复位试探设时/启用/喂狗/关闭链路，`bite [ms]`（100..30000 ms，默认 2000）在刷盘 `logfs` 后启用硬件看门狗并死循环等待硬件咬死触发以验证复位行为 |
 | `fastboot oem boot-wdog [0\|1\|default]` | 查询或持久化切换启动阶段 Gunyah 硬件看门狗保护开关（写入 `misc + 0x1000`，默认随设备能力：Xiaomi 15 Pro 默认开启以防卡第一屏烧屏且咬死后通过 Minidump 自动硬重启，TB522 默认关闭因咬死会进入 900E 挂起；进入 Fastboot UI、引导 ESP、`ExitBootServices()`、`Reboot` 与 `Shutdown` 前均会严格撤防） |
@@ -317,12 +317,17 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar trailing-boot` | 查询当前活动槽位尾随内核的存在性、有效大小、头版本与偏移 |
 | `fastboot getvar primary-boot-os` | 查询持久化默认启动目标：`fastboot`、`esp` 或 `android` |
 | `fastboot getvar oem-rot-status` | 查询 `NO_AVB` OEM RoT 状态：`ok`、`unlocked`、`fallback` 或 `error` |
-| `fastboot getvar oem-rot-source` | 查询当前解析到 OEM 公钥的分区或回退来源（优先 `vbmeta_system_<slot>`） |
+| `fastboot getvar oem-rot-source` | 查询当前解析到 OEM 公钥的分区或回退来源（优先顶层 `vbmeta_<slot>` 及 LUN4 GPT 空洞，回退 `vbmeta_system_<slot>`） |
 | `fastboot getvar oem-rot-pk-len` | 查询送入 KeyMint 的 `PublicKey` 字节长度（原厂 RSA-4096 为 `1032`） |
 | `fastboot getvar oem-rot-pk-sha256` | 查询 `PublicKey` 的 64 位小写 SHA-256 十六进制摘要 |
 | `fastboot getvar oem-rot-digest-sha256` | 查询按 `GREEN/Locked` 计算的 `RotDigest`（`SHA256(PublicKey \|\| 0x00)`）64 位小写十六进制摘要 |
 | `fastboot getvar oem-rot-os-ver` / `oem-rot-spl` | 查询 `NO_AVB` 路径拟送入 KeyMint BootState 的 `SystemVersion` 与 `SystemSecurityLevel` 十六进制值 |
 | `fastboot getvar oem-rot-frs` | 只读查询 `DeviceInfo` 中 FRS（Factory Reset Secret）种子状态：`ready`、`pending-fdr`、`absent` 或 `unknown`（不输出种子明文） |
+| `fastboot getvar oem-rot-vbh-source` | 查询当前生效的 `NO_AVB` VerifiedBootHash 来源（如 `avb2-live-chain`、`avb2-live-chain(lun4-hole)`、`avb2-misc-record`、`stock-avb-chain-static-first-install` 等） |
+| `fastboot getvar oem-rot-vbh-sha256` | 查询送入 KeyMint / SPU `SetVerifiedBootHash()` 的 32 字节整链 SHA-256 摘要（64 位小写十六进制） |
+| `fastboot getvar oem-rot-vbh-size` | 查询整条 VBMeta 链切片拼接后的总字节长度（对应 `androidboot.vbmeta.size`） |
+| `fastboot getvar oem-rot-vbh-slices` | 查询整条 VBMeta 链包含的 `AVB0` 切片数量（顶层 `vbmeta` + 全部链式分区） |
+| `fastboot getvar oem-rot-vbh-alg` | 查询顶层 `vbmeta` 使用的摘要算法（`sha256` 或 `sha512`，对应 `androidboot.vbmeta.hash_alg`） |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 按需动态只读查询 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable`（已从 `getvar all` 静态列表移除，批量查看请使用 `fastboot oem rpmb-info`） |

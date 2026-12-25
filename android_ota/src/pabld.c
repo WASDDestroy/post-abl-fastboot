@@ -18,7 +18,9 @@ static void print_usage(const char *prog)
     fprintf(stderr,
             "Usage: %s <daemon [--force-reinject] [--ue-service <svc>]|status|reload|"
             "notify-boot-completed|ota-check ...|stop-daemon ...|wait-ready ...|"
-            "capture-pinned [--force]|capture-vbh --slot active|a|b --vbmeta <img> --boot <img> [--recovery <img>] [--vbmeta-system <img>]|update-prop|clear-error|verify-boot <path>|"
+            "capture-pinned [--force]|capture-vbh --slot active|a|b --vbmeta <img> --boot <img> [--recovery <img>] [--vbmeta-system <img>]|"
+            "compute-vbh [--slot active|a|b|ab] [--json]|sync-vbh [--slot active|a|b|ab] [--force] [--json]|"
+            "update-prop|clear-error|verify-boot <path>|"
             "init-baseline ...|restore-init-boot [--force] [--no-reload]|"
             "config-get [--json]|config-set ...|config-set-url <url>|webui-init [--json]|"
             "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
@@ -52,6 +54,8 @@ int main(int argc, char **argv)
         return pabld_capture_pinned_from_active(force, 0);
     }
     if (strcmp(sub, "capture-vbh") == 0) return pabld_cmd_capture_vbh(argc, argv);
+    if (strcmp(sub, "compute-vbh") == 0) return pabld_cmd_compute_vbh(argc, argv);
+    if (strcmp(sub, "sync-vbh") == 0) return pabld_cmd_sync_vbh(argc, argv);
     if (strcmp(sub, "update-prop") == 0) {
         pabld_ensure_dirs();
         pabld_update_module_prop_description(NULL);
@@ -64,7 +68,25 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(sub, "verify-boot") == 0 && argc >= 3) return pabld_cmd_verify_boot(argv[2]);
-    if (strcmp(sub, "init-baseline") == 0) return pabld_cmd_init_baseline(argc, argv);
+    if (strcmp(sub, "init-baseline") == 0) {
+        int rc = pabld_cmd_init_baseline(argc, argv);
+        if (rc == 0) {
+            int custom = 0;
+            for (int i = 2; i < argc; i++) {
+                if (strcmp(argv[i], "--stock-dir") == 0 ||
+                    strcmp(argv[i], "--pinned-dir") == 0 ||
+                    strcmp(argv[i], "--no-reload") == 0) {
+                    custom = 1;
+                    break;
+                }
+            }
+            if (!custom) {
+                char verr[128] = {0};
+                (void)pabld_sync_noavb_vbh(NULL, NULL, NULL, 2, 0, verr, sizeof(verr));
+            }
+        }
+        return rc;
+    }
     if (strcmp(sub, "restore-init-boot") == 0) return pabld_cmd_restore_init_boot(argc, argv);
     if (strcmp(sub, "config-get") == 0) return pabld_cmd_config_get(argc, argv);
     if (strcmp(sub, "config-set") == 0) return pabld_cmd_config_set(argc, argv);

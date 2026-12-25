@@ -311,6 +311,225 @@ int pabld_write_misc_rtc_anchor_path(const char *misc_override, const pabl_rtc_a
     return rc;
 }
 
+static int pread_vbh_block(int fd, void *buf, size_t len, uint64_t off)
+{
+    uint8_t *p = (uint8_t *)buf;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pread(fd, p + done, len - done, (off_t)(off + done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) {
+            errno = EIO;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static int pwrite_vbh_block(int fd, const void *buf, size_t len, uint64_t off)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pwrite(fd, p + done, len - done, (off_t)(off + done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) {
+            errno = EIO;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+int pabld_read_misc_vbh_store_path(const char *misc_override, PABL_NO_AVB_VBH_STORE *out_store,
+                                   int *out_state, char *err, size_t err_sz)
+{
+    if (out_state) *out_state = PABL_NO_AVB_VBH_STATE_EMPTY;
+    if (out_store) memset(out_store, 0, sizeof(*out_store));
+    if (err && err_sz) err[0] = '\0';
+
+    char path[PATH_MAX];
+    if (pabld_resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (pabld_get_fd_byte_size(fd, &sz) != 0 ||
+        sz < PABL_NO_AVB_VBH_MISC_OFFSET + PABL_NO_AVB_VBH_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x3000", path);
+        return -1;
+    }
+    uint8_t blk[PABL_NO_AVB_VBH_MISC_BLOCK_SIZE];
+    if (pread_vbh_block(fd, blk, sizeof(blk), PABL_NO_AVB_VBH_MISC_OFFSET) != 0) {
+        int saved = errno;
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "read misc+0x3000 failed: %s", strerror(saved));
+        return -1;
+    }
+    close(fd);
+
+    PABL_NO_AVB_VBH_STORE parsed;
+    const char *why = NULL;
+    int st = (int)PablNoAvbVbhParseBlock(blk, sizeof(blk), &parsed, &why);
+    if (out_state) *out_state = st;
+    if (st == PABL_NO_AVB_VBH_STATE_VALID && out_store) {
+        *out_store = parsed;
+    } else if (st == PABL_NO_AVB_VBH_STATE_CORRUPT && why && err && err_sz) {
+        snprintf(err, err_sz, "%s", why);
+    }
+    return 0;
+}
+
+int pabld_write_misc_vbh_store_path(const char *misc_override, const PABL_NO_AVB_VBH_STORE *store,
+                                    char *err, size_t err_sz)
+{
+    if (!store) {
+        if (err && err_sz) snprintf(err, err_sz, "null store");
+        return -1;
+    }
+    PABL_NO_AVB_VBH_STORE sealed = *store;
+    PablNoAvbVbhSealStore(&sealed);
+    const char *why = PablNoAvbVbhValidateStore(&sealed);
+    if (why != NULL) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid VBH store: %s", why);
+        return -1;
+    }
+
+    uint8_t blk[PABL_NO_AVB_VBH_MISC_BLOCK_SIZE];
+    memset(blk, 0, sizeof(blk));
+    memcpy(blk, &sealed, sizeof(sealed));
+
+    if (!misc_override || !misc_override[0]) {
+        const char *side_file = PABL_WORK_DIR "/noavb_vbh.bin";
+        const char *side_tmp = PABL_WORK_DIR "/noavb_vbh.bin.tmp";
+        int sfd = open(side_tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (sfd >= 0) {
+            if (pwrite_vbh_block(sfd, blk, sizeof(blk), 0ULL) == 0 && fsync(sfd) == 0) {
+                close(sfd);
+                (void)rename(side_tmp, side_file);
+            } else {
+                close(sfd);
+                (void)unlink(side_tmp);
+            }
+        }
+    }
+
+    char path[PATH_MAX];
+    if (pabld_resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) {
+        pabld_prepare_block_rw(path, &had_fro, &old_fro, &old_blkro);
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        if (is_blk) pabld_restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "open %s R/W failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (pabld_get_fd_byte_size(fd, &sz) != 0 ||
+        sz < PABL_NO_AVB_VBH_MISC_OFFSET + sizeof(blk)) {
+        close(fd);
+        if (is_blk) pabld_restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x3000", path);
+        return -1;
+    }
+    int ok = (pwrite_vbh_block(fd, blk, sizeof(blk), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 &&
+              fsync(fd) == 0);
+    int saved = errno;
+    uint8_t rb[PABL_NO_AVB_VBH_MISC_BLOCK_SIZE];
+    if (ok) {
+        ok = (pread_vbh_block(fd, rb, sizeof(rb), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 &&
+              memcmp(rb, blk, sizeof(blk)) == 0);
+        if (!ok) saved = EIO;
+    }
+    close(fd);
+    if (is_blk) {
+        pabld_restore_block_ro(path, had_fro, old_fro, old_blkro);
+    }
+    if (!ok) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "misc+0x3000 write/readback verify failed: %s", strerror(saved));
+        }
+        return -1;
+    }
+    return 0;
+}
+
+int pabld_clear_misc_vbh_slot_path(const char *misc_override, int slot_to_clear)
+{
+    /* slot_to_clear: 0 = _a only, 1 = _b only, <0 or >=2 = clear entire misc+0x3000 block */
+    if (slot_to_clear == 0 || slot_to_clear == 1) {
+        PABL_NO_AVB_VBH_STORE cur;
+        int st = PABL_NO_AVB_VBH_STATE_EMPTY;
+        char err[128] = {0};
+        if (pabld_read_misc_vbh_store_path(misc_override, &cur, &st, err, sizeof(err)) == 0 &&
+            st == PABL_NO_AVB_VBH_STATE_VALID) {
+            int other = 1 - slot_to_clear;
+            if ((cur.Slots[other].Flags & PABL_NO_AVB_VBH_FLAG_VALID) != 0U) {
+                memset(&cur.Slots[slot_to_clear], 0, sizeof(cur.Slots[slot_to_clear]));
+                uint64_t now = (uint64_t)time(NULL);
+                if (now > 0ULL && now <= PABL_NO_AVB_VBH_MAX_UNIX_TIME) {
+                    cur.UpdatedUnixTime = now;
+                }
+                return pabld_write_misc_vbh_store_path(misc_override, &cur, err, sizeof(err));
+            }
+        }
+    }
+
+    if (!misc_override || !misc_override[0]) {
+        (void)unlink(PABL_WORK_DIR "/noavb_vbh.bin");
+        (void)unlink(PABL_WORK_DIR "/noavb_vbh.bin.tmp");
+    }
+    char path[PATH_MAX];
+    if (pabld_resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) {
+        pabld_prepare_block_rw(path, &had_fro, &old_fro, &old_blkro);
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    int rc = -1;
+    if (fd >= 0) {
+        uint8_t zero[PABL_NO_AVB_VBH_MISC_BLOCK_SIZE];
+        memset(zero, 0, sizeof(zero));
+        uint64_t sz = 0;
+        if (pabld_get_fd_byte_size(fd, &sz) == 0 &&
+            sz >= PABL_NO_AVB_VBH_MISC_OFFSET + sizeof(zero) &&
+            pwrite_vbh_block(fd, zero, sizeof(zero), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 &&
+            fsync(fd) == 0) {
+            rc = 0;
+        }
+        close(fd);
+    }
+    if (is_blk) {
+        pabld_restore_block_ro(path, had_fro, old_fro, old_blkro);
+    }
+    return rc;
+}
+
 int pabld_sync_misc_rtc_anchor(const char *misc_override, int force_write, int quiet_kmsg)
 {
     uint32_t cur_rtc = 0U;

@@ -654,7 +654,6 @@ def verify_universal_core(
         b"oem-rot-frs\x00",
         b"frs_devinfo: %a",
         b"OEM RoT PASS\x00",
-        "vbmeta_system_a".encode("utf-16le"),
         b"ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n\x00",
         b"ErasePartition: head zero-wipe failed: %r\n\x00",
         b"0x%llx\x00",
@@ -808,6 +807,7 @@ def verify_universal_core(
             b"init.pabl\x00",
             b"/data/s2\x00",
             b"pabl-init: bound /vendor/etc/fstab.qcom",
+            "vbmeta_system_a".encode("utf-16le"),
             b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
         ])
     else:
@@ -1783,19 +1783,23 @@ def verify_gpt4_templates() -> dict:
 
 
 def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
-    """Verify the profile-controlled stock VBH baseline in the actual module.
+    """Verify the AOSP libavb NO_AVB VBHash engine and optional static baseline.
 
     The FD's FvMain is LZMA-compressed, so scanning the 4 MiB FD image for
     strings or digest bytes is a false negative. Inspect the decompressed
-    LinuxLoader PE32 section instead; that is where AvbLib/VerifiedBoot.c is
-    linked. The marker proves the baseline code was built in, while the 32-byte
-    digest and its encoded total length must be present in the same PE.
+    LinuxLoader PE32 section instead; that is where AvbLib/VerifiedBoot.c and
+    BootLib/BootLinux.c are linked.
     """
-    marker = b"NoAVB KeyMint: VbhSource="
-    dynamic_marker = b"stock-avb-chain-dynamic"
+    vbh_src_marker = b"NoAVB KeyMint: VbhSource="
+    vbh_sha_marker = b"NoAVB KeyMint: VbhSha256="
+    live_chain_marker = b"avb2-live-chain"
+    lun4_hole_marker = b"avb2-live-chain(lun4-hole)"
+    misc_record_marker = b"avb2-misc-record"
+    verity_enforcing_marker = b"androidboot.veritymode=enforcing"
+    verity_managed_marker = b"androidboot.veritymode.managed=yes"
     static_marker = b"stock-avb-chain-static-first-install"
-    live_marker = b"live-observed-fallback"
-    invalid_marker = b"captured record is invalid/unreadable"
+    invalid_marker = b"captured record is invalid/unreadable; skipping static baseline"
+
     outer, inner, _ = extract_inner_fv(fd_bytes)
     del outer
     linuxloader = next((f for f in inner["files"] if f["ui"] == "LinuxLoader"), None)
@@ -1804,16 +1808,48 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
     assert pe_sec is not None, f"{img_path.name}: LinuxLoader has no PE32/TE section"
     pe = pe_sec["data"]
     assert pe[:2] == b"MZ", f"{img_path.name}: LinuxLoader PE header invalid"
+
+    supports_no_avb = bool(cfg.get("oem_profile", {}).get("supports_no_avb", True))
     baseline = cfg.get("no_avb_vbh")
+    if not supports_no_avb:
+        assert baseline is None, f"{img_path.name}: no_avb_vbh cannot be set when supports_no_avb=false"
+        for leaked in (vbh_src_marker, live_chain_marker, misc_record_marker, static_marker):
+            assert leaked not in pe, (
+                f"{img_path.name}: NO_AVB VBHash engine marker {leaked!r} leaked when supports_no_avb=false"
+            )
+        return {
+            "supports_no_avb": False,
+            "avb2_engine_present": False,
+            "static_baseline_enabled": False,
+            "checked_image": "decompressed LinuxLoader PE32",
+        }
+
+    for req in (
+        vbh_src_marker,
+        vbh_sha_marker,
+        live_chain_marker,
+        lun4_hole_marker,
+        misc_record_marker,
+        verity_enforcing_marker,
+        verity_managed_marker,
+        b"oem-rot-vbh-sha256\x00",
+        b"oem-rot-vbh-source\x00",
+    ):
+        assert req in pe, (
+            f"{img_path.name}: standard AOSP libavb NO_AVB marker {req!r} missing from LinuxLoader PE"
+        )
+
     if baseline is None:
-        assert marker not in pe and dynamic_marker not in pe and static_marker not in pe, (
-            f"{img_path.name}: NO_AVB stock VBH baseline compiled without profile opt-in"
+        assert static_marker not in pe, (
+            f"{img_path.name}: NO_AVB static first-install baseline compiled without profile opt-in"
         )
         return {
-            "enabled": False,
+            "supports_no_avb": True,
+            "avb2_engine_present": True,
+            "static_baseline_enabled": False,
             "checked_image": "decompressed LinuxLoader PE32",
-            "marker_present": False,
         }
+
     digest = bytes.fromhex(baseline["digest_sha256"])
     size = int(baseline["vbmeta_chain_size"])
     os_version = baseline.get("os_version")
@@ -1825,11 +1861,8 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
         "Invalid no_avb_vbh profile: security_patch"
     )
     assert len(digest) == 32 and any(digest) and 0 < size <= 0xFFFFFFFF, "Invalid no_avb_vbh profile"
-    assert marker in pe and dynamic_marker in pe and static_marker in pe and live_marker in pe, (
-        f"{img_path.name}: NO_AVB dynamic/first-install-static/live-fallback source markers missing from LinuxLoader PE"
-    )
-    assert invalid_marker in pe, (
-        f"{img_path.name}: NO_AVB record invalid/unreadable fallback diagnostic marker missing from LinuxLoader PE"
+    assert static_marker in pe and invalid_marker in pe, (
+        f"{img_path.name}: NO_AVB first-install-static markers missing from LinuxLoader PE"
     )
     assert digest in pe, (
         f"{img_path.name}: NO_AVB stock VBH digest {digest.hex()} not embedded in LinuxLoader PE"
@@ -1838,7 +1871,9 @@ def verify_noavb_vbh(img_path: Path, cfg: dict, fd_bytes: bytes) -> dict:
         f"{img_path.name}: NO_AVB stock VBH chain size {size} not embedded as AArch64 MOVZ in LinuxLoader PE"
     )
     return {
-        "enabled": True,
+        "supports_no_avb": True,
+        "avb2_engine_present": True,
+        "static_baseline_enabled": True,
         "checked_image": "decompressed LinuxLoader PE32",
         "digest_sha256": digest.hex(),
         "vbmeta_chain_size": size,

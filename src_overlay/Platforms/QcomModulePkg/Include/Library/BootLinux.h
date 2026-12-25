@@ -357,17 +357,45 @@ typedef struct {
   BOOLEAN Avb2Mode;
   BOOLEAN Avb2PassthroughActive;
   BOOLEAN NoAvbOrangeActive;
+  BOOLEAN HasVbh;
+  BOOLEAN VbhAllChainKeysMatch;
+  BOOLEAN VbhHashtreeDisabled;
+  BOOLEAN VbhVerificationDisabled;
   UINT8   FdrFlag;
+  UINT8   VbhAlgorithmType;
   CHAR8   SourceName[NO_AVB_ROT_SRC_MAX_LEN];
+  CHAR8   VbhSourceName[NO_AVB_ROT_SRC_MAX_LEN];
   UINT32  PublicKeyLen;
   UINT8   PublicKeySha256[32];
   UINT8   RotDigestSha256[32];
   UINT8   TrailingBootPkSha256[32];
+  UINT8   VbhSha256[32];
+  UINT8   VbhCmdlineDigest[64];
+  UINT32  VbhCmdlineDigestLen;
+  UINT32  VbhSliceCount;
+  UINT32  VbhTotalSize;
   UINT32  TrailingBootPkLen;
   UINT32  SystemVersion;
   UINT32  SystemSecurityLevel;
   UINT32  FrsSecLen;
 } NO_AVB_OEM_ROT_INFO;
+
+BOOLEAN
+GetNoAvbProvisionedVbmetaDigest (
+  OUT UINT8  *OutDigest32,
+  OUT UINT32 *OutVbmetaSize
+  );
+
+BOOLEAN
+GetNoAvbProvisionedVbmetaInfo (
+  OUT UINT8       *OutCmdlineDigest,
+  IN  UINTN       OutCmdlineDigestMax,
+  OUT UINT32      *OutDigestLen,
+  OUT UINT32      *OutVbmetaSize,
+  OUT CONST CHAR8 **OutHashAlg,
+  OUT BOOLEAN     *OutHashtreeDisabled,
+  OUT BOOLEAN     *OutVerificationDisabled
+  );
 
 EFI_STATUS
 ResolveNoAvbOemPublicKey (

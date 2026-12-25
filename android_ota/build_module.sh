@@ -196,7 +196,8 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
     -pthread \
     -o "$BUILD_DIR/test_pabld_config"
-clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
+    -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     "$SCRIPT_DIR/src/test_pabld_baseline.c" \
     "$SCRIPT_DIR/src/pabld_baseline.c" \
     "$SCRIPT_DIR/src/pabld_misc_ops.c" \
@@ -209,6 +210,7 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
+    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/test_pabld_baseline"
 clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
@@ -233,7 +235,8 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/test_pabld_daemon_ota"
-clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
+    -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     "$SCRIPT_DIR/src/test_pabld_misc_cli.c" \
     "$SCRIPT_DIR/src/pabld_status_cli.c" \
     "$SCRIPT_DIR/src/pabld_plugin_cli.c" \
@@ -249,6 +252,7 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
+    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/test_pabld_misc_cli"
 clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
@@ -330,6 +334,118 @@ with tempfile.TemporaryDirectory() as td:
     cv_missing = subprocess.run([pabld_host, "capture-vbh", "--slot"],
                                 capture_output=True, text=True)
     assert cv_missing.returncode == 2 and "missing value" in cv_missing.stderr, cv_missing.stderr
+
+    # End-to-end AOSP libavb CLI integration: compute-vbh, sync-vbh (with TWRP
+    # stock/ override reconciliation), and dual-slot capture-vbh into PVH2 misc+0x3000.
+    import struct as _st
+    def _mk_avb0(pk: bytes, descs: bytes = b"", alg: int = 2, flags: int = 0) -> bytes:
+        hdr = bytearray(256)
+        hdr[0:4] = b"AVB0"
+        _st.pack_into(">II", hdr, 4, 1, 2)
+        pad_d = (8 - (len(descs) % 8)) % 8
+        descs_p = descs + (b"\x00" * pad_d)
+        pk_off = len(descs_p)
+        aux_raw = descs_p + pk
+        aux_sz = ((len(aux_raw) + 63) // 64) * 64
+        aux = bytearray(aux_raw.ljust(aux_sz, b"\x00"))
+        auth_sz = 64 if alg else 0
+        _st.pack_into(">QQI", hdr, 12, auth_sz, aux_sz, alg)
+        _st.pack_into(">QQQQ", hdr, 32, 0, 32 if alg else 0, 32, 0)
+        _st.pack_into(">QQ", hdr, 64, pk_off, len(pk))
+        _st.pack_into(">QQ", hdr, 96, 0, len(descs_p))
+        _st.pack_into(">I", hdr, 120, flags)
+        auth = bytearray(auth_sz)
+        if alg:
+            auth[0:32] = hashlib.sha256(bytes(hdr) + bytes(aux)).digest()
+        return bytes(hdr) + bytes(auth) + bytes(aux)
+
+    def _mk_chain_desc(part_name: str, pk: bytes, rslot: int) -> bytes:
+        nb = part_name.encode("ascii")
+        body = _st.pack(">IIII", rslot, len(nb), len(pk), 0) + (b"\x00" * 60) + nb + pk
+        pad = (8 - ((16 + len(body)) % 8)) % 8
+        body_p = body + (b"\x00" * pad)
+        return _st.pack(">QQ", 4, len(body_p)) + body_p
+
+    def _mk_prop_desc(k: str, v: str) -> bytes:
+        kb, vb = k.encode("ascii"), v.encode("ascii")
+        body = _st.pack(">QQ", len(kb), len(vb)) + kb + b"\x00" + vb + b"\x00"
+        pad = (8 - ((16 + len(body)) % 8)) % 8
+        body_p = body + (b"\x00" * pad)
+        return _st.pack(">QQ", 0, len(body_p)) + body_p
+
+    def _wrap_footer(payload_prefix: bytes, avb0: bytes, total_sz: int = 131072) -> bytes:
+        img = bytearray(total_sz)
+        img[:len(payload_prefix)] = payload_prefix
+        vb_off = 65536
+        img[vb_off:vb_off + len(avb0)] = avb0
+        ftr = bytearray(64)
+        ftr[0:4] = b"AVBf"
+        _st.pack_into(">IIQQQ", ftr, 4, 1, 0, vb_off, vb_off, len(avb0))
+        img[total_sz - 64:] = ftr
+        return bytes(img)
+
+    vbh_pdir = os.path.join(td, "vbh_parts")
+    vbh_sdir = os.path.join(td, "vbh_stock")
+    os.makedirs(os.path.join(vbh_sdir, "slot_a"), exist_ok=True)
+    os.makedirs(vbh_pdir, exist_ok=True)
+    pk_root = b"R" * 1032
+    pk_boot = b"B" * 520
+    pk_rec = b"C" * 520
+    pk_sys = b"S" * 1032
+    boot_avb = _mk_avb0(pk_boot, _mk_prop_desc("com.android.build.boot.os_version", "15.0.0")
+                        + _mk_prop_desc("com.android.build.boot.security_patch", "2026-04-01"))
+    rec_avb = _mk_avb0(pk_rec)
+    sys_avb = _mk_avb0(pk_sys)
+    top_avb = _mk_avb0(pk_root, _mk_chain_desc("boot", pk_boot, 1)
+                       + _mk_chain_desc("recovery", pk_rec, 2)
+                       + _mk_chain_desc("vbmeta_system", pk_sys, 3))
+    exp_vbh = hashlib.sha256(top_avb + boot_avb + rec_avb + sys_avb).hexdigest()
+    exp_sz = len(top_avb) + len(boot_avb) + len(rec_avb) + len(sys_avb)
+    boot_img_full = _wrap_footer(b"ANDROID!BOOT", boot_avb)
+    rec_img_full = _wrap_footer(b"ANDROID!REC", rec_avb)
+    for fn, blob in (("vbmeta_a.img", top_avb), ("boot_a.img", boot_img_full),
+                     ("recovery_a.img", rec_img_full), ("vbmeta_system_a.img", sys_avb),
+                     ("vbmeta_b.img", top_avb), ("boot_b.img", boot_img_full),
+                     ("recovery_b.img", rec_img_full), ("vbmeta_system_b.img", sys_avb)):
+        with open(os.path.join(vbh_pdir, fn), "wb") as f:
+            f.write(blob)
+    with open(os.path.join(vbh_sdir, "slot_a", "recovery.img"), "wb") as f:
+        f.write(rec_img_full)
+
+    r_comp = subprocess.run([pabld_host, "compute-vbh", "--json", "--slot", "a", "--part-dir", vbh_pdir],
+                            capture_output=True, text=True, check=True)
+    j_comp = json.loads(r_comp.stdout)["slots"][0]
+    assert j_comp["vbh_sha256"] == exp_vbh and j_comp["total_vbmeta_size"] == exp_sz, j_comp
+    assert j_comp["slice_count"] == 4 and j_comp["all_chain_keys_match"] is True, j_comp
+    assert j_comp["used_stock_override"] is False, j_comp
+
+    # Simulate TWRP replacing live recovery_a while stock/slot_a/recovery.img holds stock baseline
+    with open(os.path.join(vbh_pdir, "recovery_a.img"), "wb") as f:
+        f.write(b"ANDROID!TWRP_UNSIGNED" + (b"\x00" * 131000))
+    vbh_misc = os.path.join(td, "vbh_misc.img")
+    with open(vbh_misc, "wb") as f:
+        f.write(b"\x00" * 65536)
+    subprocess.run([pabld_host, "sync-vbh", "--slot", "a", "--misc-file", vbh_misc,
+                    "--part-dir", vbh_pdir, "--stock-dir", vbh_sdir],
+                   capture_output=True, text=True, check=True)
+    r_ovr = subprocess.run([pabld_host, "compute-vbh", "--json", "--slot", "a",
+                            "--part-dir", vbh_pdir, "--stock-dir", vbh_sdir],
+                           capture_output=True, text=True, check=True)
+    j_ovr = json.loads(r_ovr.stdout)["slots"][0]
+    assert j_ovr["vbh_sha256"] == exp_vbh and j_ovr["used_stock_override"] is True, j_ovr
+
+    # Also capture slot _b via capture-vbh and verify dual-slot PVH2 store at misc+0x3000
+    subprocess.run([
+        pabld_host, "capture-vbh", "--slot", "b", "--misc-file", vbh_misc,
+        "--vbmeta", os.path.join(vbh_pdir, "vbmeta_b.img"),
+        "--boot", os.path.join(vbh_pdir, "boot_b.img"),
+        "--recovery", os.path.join(vbh_pdir, "recovery_b.img"),
+        "--vbmeta-system", os.path.join(vbh_pdir, "vbmeta_system_b.img"),
+    ], capture_output=True, text=True, check=True)
+    with open(vbh_misc, "rb") as f:
+        f.seek(0x3000)
+        hdr_magic, hdr_ver, hdr_flags = _st.unpack("<IHH", f.read(8))
+    assert hdr_magic == 0x32485650 and hdr_ver == 2 and hdr_flags == 0x0003, (hex(hdr_magic), hdr_ver, hdr_flags)
 
     r = subprocess.run([pabld_host, "config-get", "--json", "--config-file", missing_cfg],
                        capture_output=True, text=True, check=True)

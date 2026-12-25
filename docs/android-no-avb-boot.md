@@ -37,35 +37,37 @@
 在 `VerifiedBoot.c` 的 `LoadImageNoAuthWrapper()` 中：
 
 - 在调用 `LoadImageNoAuth()` 覆写 `Info->Images[0].ImageSize` 为纯内核大小之前，先保存原始启动镜像缓冲区指针与完整大小 `OrigBootBuf` / `OrigBootSize`。
-- 在加载完成启动镜像后调用 `ProvisionKeyMintForNoAvb()`，优先调用 `ResolveNoAvbOemPublicKey()` 从活动槽位及同盘可用的 `vbmeta_system_<slot>` / `vbmeta_<slot>` 分区读取原厂 OEM `AVB0` 公钥作为 Root of Trust 公钥，不再直接绑定到 `boot` / `kernel_boot` 内核尾部自带的签名密钥。仅当全部 `vbmeta_system` / `vbmeta` 分区均缺失或无有效 `AVB0` 公钥时，才依次回退到 `OrigBootBuf` 尾部公钥（`boot-fallback`）与静态占位公钥（`static-fallback`）。
-- 针对未携带 `com.android.build.boot.os_version` / `com.android.build.boot.security_patch` 属性、且签名密钥与 OEM 公钥不一致的第三方/GKI 内核，屏蔽其 `boot_img_hdr_v3.os_version` 对 `SystemVersion` / `SystemSecurityLevel` 的改写，统一沿用原厂兼容基线（`0x3C000` / `0x2996`），防止第三方内核补丁日期推高 `BOOT_PATCHLEVEL` 或造成 KeyMint 上下文漂移；同时先按现有逻辑计算单个 VBMeta SHA-256 摘要（或镜像头部摘要作为回退），供未配置基线的设备及真实 ORANGE 使用；若设备配置了 `no_avb_vbh` 基线，伪回锁 GREEN 路径最终送入 KeyMint 与 bootconfig 的摘要会替换为标准整链 VerifiedBootHash（见下节），启动日志写入 `PkSrc`、`PkSha256`、`RotSha256` 以及 `StockVbh` / `VbhSource`；`VbhSource` 为 `stock-avb-chain-dynamic` 时表示成功读取并经校验的 OTA 动态捕获记录，其余回退情形见下节。
+- 在加载完成启动镜像后调用 `ProvisionKeyMintForNoAvb()`，优先调用 `ResolveNoAvbOemPublicKey()` 从活动槽位及另一槽位的根 `vbmeta_<slot>`（当 `vbmeta_a` 已从 GPT 移除时，自动在包含 `boot_a`/`boot_b` 的 LUN4 整盘未分配 GPT 空洞中动态扫描并校验 `AVB0` 镜像，优先匹配 `vbmeta_b` 同根公钥）读取原厂顶层 OEM `AVB0` 公钥作为 Root of Trust 公钥，与原厂 `avb_slot_verify()` 顶层 `validate_vbmeta_public_key()` 完全一致；若顶层 `vbmeta` 均不可读，再依次回退到 `vbmeta_system_<slot>`、`OrigBootBuf` 尾部公钥（`boot-fallback`）与静态占位公钥（`static-fallback`）。
+- 针对未携带 `com.android.build.boot.os_version` / `com.android.build.boot.security_patch` 属性、且签名密钥与 OEM 公钥不一致的第三方/GKI 内核，屏蔽其 `boot_img_hdr_v3.os_version` 对 `SystemVersion` / `SystemSecurityLevel` 的改写，优先采用经校验 AVB 2.0 链式 `boot` 或根 `vbmeta` 切片中的属性，其次沿用原厂兼容基线（`0x3C000` / `0x2996`），防止第三方内核补丁日期推高 `BOOT_PATCHLEVEL` 或造成 KeyMint 上下文漂移；同时调用 `ComputeStandardAvb2VbhForNoAvb()` 在所有 `PcdPablNoAvbSupported == TRUE` 机型上按 AOSP `libavb` 规范计算整条 VBMeta 链的 VerifiedBootHash（见下节），启动日志写入 `PkSrc`、`PkSha256`、`RotSha256` 以及 `VbhSource` / `VbhSha256`。
 - 固定以 `Data.Color = GREEN` 与 `Data.IsUnlocked = FALSE` 调用 `KeyMasterSetRotAndBootState()` 与 `SetVerifiedBootHash()`，向 TEE Keymaster TA 注入 Root of Trust、BootState 与 VerifiedBootHash，并由 `KeymasterClient.c` 自动通过 `ShareKeyMintInfoWithSPU()`（`SPSSDxe_ShareKeyMintInfo()`）同步共享给 SPU 驱动。
 - 紧接着调用加固版 `KeyMasterGetFRSAndUDS()`（发送 `KEYMINT_GENERATE_FRS_AND_UDS` / `0x219`，沿用并仅在 `FdrFlag` 或 `FrsSec` 实际变化时持久化回写 `devinfo` 偏移 `0xCA0..0xCC7` 中的 Factory Reset Secret 种子），使 TEE KeyMint 在 KeyMint 3.0+ 的 CBOR KDF 上下文（`km_create_kdf_context_common`）中注入与原厂 `AVB2` 一致的 32 字节 FRS，从而保证硬件 Key Wrapping Key（KWK）与原厂完全一致；并在 `KmStatus` 与 `FrsStatus` 均成功时调用 `VbIntf->VBSendMilestone()` 完成 VerifyBoot 里程碑通知。以上 OEM `vbmeta_system` Root of Trust、`GREEN/Locked` BootState、`0x219` 32 字节 FRS 与 `VBSendMilestone` 的联合对齐已在 TB522FU 真机上验证通过，可在 PABL-FB 与原厂 `GREEN/Locked/AVB2` 之间实现双向保 `/data` 解密与切换。
 - `NO_AVB` 路径下的状态校验工具 `fastboot oem verify-oem-rot` 与 `fastboot getvar oem-rot-frs` 均会以严格只读方式展示当前 `devinfo` 中的 `FdrFlag` 与 `FrsSecLen` 状态（不回显任何种子字节），确保双端密钥状态可观测、无隐式回退。
 
-#### 标准 VerifiedBootHash 基线（伪回锁 GREEN）
+#### 标准 AOSP `libavb` 整链 VerifiedBootHash 计算与双槽 `misc+0x3000` 协调
 
-KeyMint 与内核 `bootconfig` 使用的标准 VerifiedBootHash 不是单个 boot VBMeta 的摘要，而是 `avb_slot_verify()` 加载的整条 vbmeta 链中各 `vbmeta_data` 按 `vbmeta_images[]` 顺序拼接后的 SHA-256；`androidboot.vbmeta.size` 也应是整条链的总长度。NO_AVB 下根 `vbmeta` 已从 GPT 删除，且 `boot` / `recovery` 可能被修改，因此不能仅从当前槽可靠重建原厂值。
+按照 AOSP `libavb`（`avb_slot_verify.c` 与 `avb_cmdline.c`）及高通 ABL `ComputeVbMetaDigest()` 规范，KeyMint `SetVerifiedBootHash()` 接收的 `verifiedBootHash` 是顶层 `vbmeta` 与所有链式分区（`AVB_DESCRIPTOR_TAG_CHAIN_PARTITION`）按描述符出现顺序拼接各 `AVB0` 切片（`256 + authentication_data_block_size + auxiliary_data_block_size`）后的 32 字节 SHA-256 摘要；而 `androidboot.vbmeta.digest` 在顶层 `algorithm_type` 为 `SHA512_RSA*` 时输出 64 字节 SHA-512 十六进制摘要，其余算法输出 32 字节 SHA-256 十六进制摘要，`androidboot.vbmeta.size` 为全部切片的精确字节总长。
 
-设备配置可用可选对象 `no_avb_vbh` 记录经构建期核验的原厂基线、版本元数据及来源，作为首次安装的编译期静态兜底；`scripts/gen_noavb_vbh_header.py` 要求 `digest_sha256`、`vbmeta_chain_size`、`os_version`、`security_patch`，据此生成 `NoAvbStockVbh.h` 并编译进固件。DADA 当前原厂 2026-11 基线（OS 4.0.5.0.XOCCNXM）的链顺序为 `vbmeta + boot + recovery + vbmeta_system`，各 VBMeta blob 长度为 10240 + 2368 + 2240 + 3648 = 18496 字节，`os_version=0x3c000`（245760）、`security_patch=0x9ab`（2475），拼接后的 SHA-256 为 `9f19a3374426126239c565ceccf1bd496bb572832c4c5bc187f4860f68930ad4`。伪回锁 GREEN 路径仅在运行期存在有效且匹配的捕获记录时使用动态记录；仅当该记录区域全零（首次安装尚无捕获）且当前原厂启动版本与安全补丁和静态基线元数据匹配时，才使用上述静态基线。真实 ORANGE 路径不会覆写现场摘要。
+PABL-FB UEFI 与 `android_ota` 现已在所有 `PcdPablNoAvbSupported == TRUE` 的机型上统一实现完整 AOSP `libavb` 链式遍历与双槽位记录协调：
 
-动态 VBH 记录用于跨版本 OTA 后自动跟随原厂 VerifiedBootHash，不再要求先改设备配置并重编固件。Android 侧 `pabld` 在 OTA 迁移把新槽原厂 `boot_<target>` 暂存为未打补丁的 `stage_stock_boot.img` 之后、覆写目标槽之前执行只读捕获：
-
-- 按实际 OEM `vbmeta` 链的数据顺序读取根 `vbmeta`、原厂 `boot` 尾部内嵌 VBMeta、`recovery` 与 `vbmeta_system`；根 `vbmeta` 已从 GPT 删除时从其只读影子 loop 的 backing 文件读取。仅按各 blob 的 AVB 头中 auth/aux 长度截取实际 VBMeta 数据，顺序拼接后计算 SHA-256 与总长度；同时记录目标槽、原厂 `boot` 的 `os_version` 与 `security_patch`。记录名称为 `pabl_noavb_vbh`，1 KiB 内固定结构附带 CRC32，从 `/dev/block/by-name/misc` 的 `0x3000` 处写入（保持 `0x1000` 启动选择与 `0x2000` 提示区不变），并镜像保存为 `/data/adb/pabl_ota/work/noavb_vbh.bin`。捕获、校验或读回失败时清空记录，避免继续沿用失效捕获。
-- UEFI 侧启动读取 `misc+0x3000` 的 `pabl_noavb_vbh` 记录并校验魔数、版本、结构尺寸、GUID/名称、CRC32 与链长度上限。只有记录的目标槽就是本次活动槽，且 `os_version` / `security_patch` 与当前 `boot` 解出的 `Data` 完全一致时，才把记录的 `VbhDigest` / `VbhSize` 用作 `VerifiedBootHash` 与 `androidboot.vbmeta.digest` / `size`。记录区域全零且版本匹配时使用静态基线；记录无效、读取失败、版本不匹配或槽位不符时，不会启用静态基线，而是保留现场从当前启动镜像算出的单个 VBMeta 摘要/长度作为回退，并在启动日志给出诊断。日志 `VbhSource=stock-avb-chain-dynamic`、`stock-avb-chain-static-first-install` 或 `live-observed-fallback` 区分来源。
-- 动态记录由桥接模块维护。若换用未安装该模块的环境、仅单独刷入新固件，或在 OTA 中未能捕获，旧记录会因为槽位或版本不符而被拒绝，固件退回现场摘要而非误用旧静态值。对于绕过 update_engine 的手动刷机（fastboot/9008/第三方工具），固件不会看到 OTA 的暂存文件；升级完成后应在目标仍可识别时，用同一版新固件中未经修改的原厂镜像手动捕获：`pabld capture-vbh --slot active --vbmeta /path/to/stock_vbmeta.img --boot /path/to/stock_boot.img --recovery /path/to/stock_recovery.img --vbmeta-system /path/to/stock_vbmeta_system.img`。`--vbmeta` 与 `--boot` 必须显式指定，`--recovery`、`--vbmeta-system` 省略时会从所选物理目标槽读取；跨版本升级建议四项都显式给出，确保读取的是未修改的新版镜像而不是可能已被补丁的槽位内容。`--slot` 可取 `active`、`a`、`b`；成功后记录写入 misc 并镜像到数据分区，下一次启动生效，命令打印链长度、切片数、os_version、security_patch 与摘要。手动捕获失败会清空旧记录并返回非零；本次启动仍使用当前已加载值，后续启动走现场回退。必须重新编译匹配的静态基线，或使用手动捕获更新记录。该兼容只修正 VerifiedBootHash 一项，不保证 Play Integrity 服务端判定通过。
+- 现场 AOSP `libavb` 链式解析（`avb2-live-chain` / `avb2-live-chain(lun4-hole)`）：UEFI 启动时直接加载活动槽顶层 `vbmeta_<slot>`（槽位 `_b` 从 GPT 读取；槽位 `_a` 在 `vbmeta_a` 从 GPT 移除时自动扫描 LUN4 整盘未分配 GPT 空洞定位顶层 `AVB0` 镜像）。除非顶层标志位设置了 `VERIFICATION_DISABLED`，否则按描述符顺序遍历全部链式分区（遵循 `DO_NOT_USE_AB` 标志）：名称以 `vbmeta` 开头的分区按 `libavb` 规范从偏移 `0` 读取，其余链式分区（如 `boot`、`recovery`、`vendor_boot`、`init_boot`、`dtbo`、`pvmfw`）优先解析分区末尾（以及 `boot_<slot>` 上 `PABT` `TrailingBoot` 载荷末尾）的 64 字节 `AVBf` Footer，无 Footer 时回退至偏移 `0`。每个切片均独立校验 `AVB0` 内部 SHA-256/SHA-512 哈希及链式描述符指定的公钥匹配性。只要整条现场链完整且全部链式公钥与哈希校验通过，无需任何预置静态配置或用户态捕获即可直接产出与原厂 `AVB2` 完全一致的 VerifiedBootHash。
+- 双槽位 `PVH2` 动态协调记录（`avb2-misc-record`，位于 `misc+0x3000`，向后兼容自动升级旧版单槽 `PVH1`）：当某个链式分区被用户主动替换为非原厂签名镜像（例如固定了第三方 TWRP `recovery` 或第三方内核）时，Android 侧 `pabld`（通过开机 `service.sh` / `hotinstall.sh` 自动执行的 `pabld sync-vbh`、`init-baseline` 后置同步以及 OTA `MIGRATE` 切槽前捕获）会复用 `/data/adb/pabl_ota/stock/slot_<a|b>/<part>.img` 中的原厂基线切片补齐链式计算，将 A/B 双槽各自的 `VbhSha256`、`CmdlineDigest`（支持 SHA-256 与 SHA-512）、`RootDigest`（顶层 `vbmeta` SHA-256 防陈旧绑定）、`VbmetaHoleFirstLba`、`AlgorithmType`、顶层标志位、`OsVersion`/`SecurityPatch` 与切片明细写入带 CRC32 校验的 `PABL_NO_AVB_VBH_STORE`（魔数 `"PVH2"`，1588 字节，并镜像至 `/data/adb/pabl_ota/work/noavb_vbh.bin`）。UEFI 发现现场链因第三方 `recovery` 等缺失或公钥不匹配时，读取当前槽位对应的 `PVH2` 记录并核验 `RootDigest` 与现场顶层 `vbmeta` 一致后采用该原厂整链摘要。
+- 可选首次安装静态兜底（`stock-avb-chain-static-first-install`）：设备配置仍可通过可选对象 `no_avb_vbh`（经 `scripts/gen_noavb_vbh_header.py` 生成 `NoAvbStockVbh.h`）提供首次安装兜底；仅当现场链不完整、`misc+0x3000` 全零（`NOAVB_VBH_REC_NONE`，绝不在记录损坏时触发）且当前 `OsVersion` 与 `SecurityPatch` 与基线精确一致时才启用。
+- 解锁/自定义固件与末级回退：若现场链完整但采用非原厂链式密钥且无匹配的 `misc+0x3000` 原厂记录（如解锁态刷入自定义 ROM/GSI），使用现场整链摘要（`avb2-live-keymismatch`）；仅在顶层 `vbmeta` 亦不可用时退回单切片 `boot-avb0-fallback` 或 `boot-hdr-fallback`。
+- 用户态诊断与手动维护命令：支持 `pabld compute-vbh [--slot active|a|b|ab] [--json]` 只读检查双槽链切片与摘要、`pabld sync-vbh [--slot active|a|b|ab]` 自动结合物理分区、LUN4 空洞与 `stock/slot_*` 同步 `PVH2` 记录，以及绕过 OTA 手动刷机后通过 `pabld capture-vbh --slot <active|a|b> --vbmeta <stock_vbmeta.img> --boot <stock_boot.img> [--recovery <stock_recovery.img>] [--vbmeta-system <stock_vbmeta_system.img>] [--part <name>=<path>]` 显式写入指定槽位记录（某槽捕获失败仅清理该目标槽位，不破坏另一槽位的有效记录）。
 
 > [!CAUTION]
 > **在 `ProvisionKeyMintForNoAvb()` 中绝不可将 `Data.Color` 设为非 `GREEN` 值调用 `KeyMasterSetRotAndBootState()`；在 `efuse=1` 的安全设备上，`KeymasterClient.c` 在 `BootState->Color != GREEN` 分支会调用 `SetFuse(TZ_HLOS_IMG_TAMPER_FUSE)` 与 `SetFuse(TZ_HLOS_TAMPER_NOTIFY_FUSE)`，可能触发不可逆的硬件/安全状态篡改熔丝。**
 
-在 `BootLinux.c` 构建合并 `bootconfig` 时，当 `ShouldStripFirstStageAvb()` 成立，除既有属性外同步写入以下锁定态属性与动态摘要，使内核 `bootconfig` 与 KeyMint / SPU 侧注入的 `GREEN` / `IsUnlocked=FALSE` / VBH 完全一致：
+在 `BootLinux.c` 构建合并 `bootconfig` 时，当 `ShouldStripFirstStageAvb()` 成立，会优先于 `StockABL bootconfig` 写入与 AOSP `avb_append_options()` 及高通 ABL `LoadImageAndAuthVB2()` 完全对齐的属性集合（当顶层 `vbmeta` 置位 `VERIFICATION_DISABLED` 时按 `libavb` 规范省略 `vbmeta.*` 与 `veritymode*`）：
 
-- `androidboot.verifiedbootstate=green`
+- `androidboot.verifiedbootstate=green`（真实 ORANGE 模式为 `orange`）
 - `androidboot.keymaster=1`
-- `androidboot.vbmeta.device_state=locked`
+- `androidboot.vbmeta.device_state=locked`（真实 ORANGE 模式为 `unlocked`）
 - `androidboot.vbmeta.avb_version=1.2`
-- `androidboot.vbmeta.hash_alg=sha256`
-- `androidboot.vbmeta.size` 与 `androidboot.vbmeta.digest`（由 `GetNoAvbProvisionedVbmetaDigest()` 动态填充与 `SetVerifiedBootHash()` 相同的 32 字节 SHA-256；配置基线时为下文的标准整链摘要和总长度 18496）
+- `androidboot.veritymode=enforcing`（顶层置位 `HASHTREE_DISABLED` 时为 `disabled`；因一/二阶段 `fstab` 已在内存中剥离 `avb` 挂载标志，上报 `enforcing` 不会触发 `libfs_avb` 挂载报错，同时使 `ro.boot.veritymode` 与原厂一致）
+- `androidboot.veritymode.managed=yes`
+- `androidboot.vbmeta.hash_alg=sha256`（或 `sha512`，随顶层 `vbmeta` 算法自动切换）
+- `androidboot.vbmeta.size` 与 `androidboot.vbmeta.digest`（由 `GetNoAvbProvisionedVbmetaInfo()` 填充整链总字节数与 64/128 位小写十六进制摘要）
 
 在真机上，二阶段 `/vendor/etc/fstab.qcom` 会通过只读 EROFS bind mount 生效，保留 `u:object_r:vendor_configs_file:s0` 标签且已剥离 `/dataext` 上的 `avb=vbmeta`，因此 `/dataext`、`/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs`、`/mnt/vendor/spunvm` 以及 `/data` FBE 分区均可正常挂载并进入完整系统。
 
@@ -85,7 +87,7 @@ KeyMint 与内核 `bootconfig` 使用的标准 VerifiedBootHash 不是单个 boo
 
 ## OEM RoT 一致性验证方法
 
-在 Post-ABL Fastboot 下可直接执行 `fastboot oem verify-oem-rot` 与 `fastboot getvar oem-rot-status` / `oem-rot-pk-sha256` / `oem-rot-digest-sha256` / `oem-rot-frs` 检查实际将送入 KeyMint 的公钥来源、SHA-256 指纹、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态以及尾随内核公钥是否被正确覆写为 OEM 公钥；Fastboot 菜单 Device Info 中的 `Trailing Boot -` 行也会实时展示当前活动槽位尾随内核存在性与 OEM 公钥匹配状态（匹配为绿色、缺失内核为黄色告警、公钥不匹配或异常为红色告警）。
+在 Post-ABL Fastboot 下可直接执行 `fastboot oem verify-oem-rot` 与 `fastboot getvar oem-rot-status` / `oem-rot-pk-sha256` / `oem-rot-digest-sha256` / `oem-rot-frs` / `oem-rot-vbh-source` / `oem-rot-vbh-sha256` / `oem-rot-vbh-size` / `oem-rot-vbh-slices` / `oem-rot-vbh-alg` 检查实际将送入 KeyMint 的公钥来源、SHA-256 指纹、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态、标准 AOSP `libavb` 整链 VerifiedBootHash 摘要与切片数以及尾随内核公钥是否与 OEM 公钥匹配；Fastboot 菜单 Device Info 中的 `Trailing Boot -` 行也会实时展示当前活动槽位尾随内核存在性与 OEM 公钥匹配状态（匹配为绿色、缺失内核为黄色告警、公钥不匹配或异常为红色告警）。
 
 进入 Android 系统或连接调试环境后，可运行 `python scripts/verify_oem_rot.py`（支持 `--mode fastboot`、`--mode adb`、`--mode auto` 及可选 `--stock-vbmeta <img_path>`），离线与在线校验 `ro.boot.*` 属性、`oem-rot-frs` 状态、设备侧 `vbmeta_system_<slot>` 的 `AVB0` 公钥、`logfs` 内最新 `FBLOG*.TXT` 的 `NoAVB KeyMint:`（含 `KeyMasterGetFRSAndUDS -> Success` 与 `VBSendMilestone`）注入结果，并在具备 root 权限时解码 `/metadata/vold/metadata_encryption/key/keymaster_key_blob` 的 `KMKD` 版本标签。
 

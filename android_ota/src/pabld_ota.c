@@ -3,6 +3,7 @@
 #include "noavb_vbh_capture.h"
 #include "pabld_baseline.h"
 #include "pabld_config.h"
+#include "pabld_misc_ops.h"
 #include "pabld_util.h"
 
 #include <dirent.h>
@@ -819,61 +820,31 @@ fail:
     return -1;
 }
 
-/* ---- NO_AVB dynamic stock VBMeta chain capture (read-only inputs) ---- */
-#define NOAVB_VBH_FILE PABL_WORK_DIR "/noavb_vbh.bin"
-#define NOAVB_VBH_RECORD_BLOCK_SIZE 4096U
+/* ---- Standard AOSP libavb VBMeta chain capture & dual-slot misc+0x3000 sync ---- */
 
 typedef struct {
-    unsigned target_slot;
-} noavb_vbh_open_ctx_t;
+    unsigned    target_slot;
+    const char *part_dir;
+    const char *stock_root;
+    const char *vbmeta_override;
+    const char *boot_override;
+    const char *recovery_override;
+    const char *vbmeta_system_override;
+    int         prefer_target_hole_loops;
+} noavb_vbh_resolver_ctx_t;
 
-static int noavb_vbh_has_hole(void)
+static uint32_t vbh_le32(const uint8_t *p)
 {
-    const pabld_config_t *cfg = pabld_cfg();
-    for (size_t i = 0; i < cfg->gpt_hole_count; i++) {
-        if (strcmp(cfg->gpt_holes[i].name, "vbmeta_a") == 0 ||
-            strcmp(cfg->gpt_holes[i].name, "vbmeta_b") == 0) return 1;
-    }
-    return 0;
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static int noavb_vbh_open_target_stock(void *vctx, const char *base,
-                                       char *out_path, size_t out_sz)
+static uint64_t vbh_le64(const uint8_t *p)
 {
-    noavb_vbh_open_ctx_t *c = (noavb_vbh_open_ctx_t *)vctx;
-    const char *suffix = pabld_slot_suffix((int)c->target_slot);
-    char part[64];
-    if (strlen(base) + strlen(suffix) >= sizeof(part)) return -1;
-    snprintf(part, sizeof(part), "%s%s", base, suffix);
-    /* The pre-migration GPT hole image is an untouched physical stock copy. */
-    for (size_t i = 0; i < g_loop_count; i++) {
-        if (g_loops[i].is_hole && strcmp(g_loops[i].byname_name, part) == 0) {
-            if (strlen(g_loops[i].backing_path) >= out_sz) return -1;
-            snprintf(out_path, out_sz, "%s", g_loops[i].backing_path);
-            return 0;
-        }
-    }
-    /* Non-hole chain members come from the real target slot, never patched loops. */
-    return pabld_resolve_real_part_dev(part, out_path, out_sz);
+    return (uint64_t)vbh_le32(p) | ((uint64_t)vbh_le32(p + 4U) << 32);
 }
 
-static int noavb_vbh_write_all(int fd, const void *buf, size_t len, uint64_t off)
-{
-    const uint8_t *p = (const uint8_t *)buf;
-    size_t done = 0;
-    while (done < len) {
-        ssize_t n = pwrite(fd, p + done, len - done, (off_t)(off + done));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (n == 0) { errno = EIO; return -1; }
-        done += (size_t)n;
-    }
-    return 0;
-}
-
-static int noavb_vbh_read_exact(int fd, void *buf, size_t len, uint64_t off)
+static int pread_exact_local(int fd, void *buf, size_t len, uint64_t off)
 {
     uint8_t *p = (uint8_t *)buf;
     size_t done = 0;
@@ -883,184 +854,539 @@ static int noavb_vbh_read_exact(int fd, void *buf, size_t len, uint64_t off)
             if (errno == EINTR) continue;
             return -1;
         }
-        if (n == 0) { errno = EIO; return -1; }
+        if (n == 0) {
+            errno = EIO;
+            return -1;
+        }
         done += (size_t)n;
     }
     return 0;
 }
 
-static int noavb_vbh_clear_files(void)
+static int try_extract_vbm_file(const char *path, int look_for_footer,
+                                uint8_t *out_vbm, size_t max_vbm, size_t *out_len,
+                                uint32_t *out_hdr_os, uint32_t *out_hdr_spl,
+                                char *err, size_t err_sz)
 {
-    static const char *const paths[] = {
-        NOAVB_VBH_FILE,
-        NOAVB_VBH_FILE ".tmp",
-    };
-    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-        if (unlink(paths[i]) != 0 && errno != ENOENT) return -1;
-    }
-    return 0;
-}
-
-static void noavb_vbh_clear_all(void)
-{
-    (void)noavb_vbh_clear_files();
-    char misc_path[PATH_MAX];
-    if (pabld_resolve_real_part_dev("misc", misc_path, sizeof(misc_path)) == 0) {
-        struct stat st;
-        int is_blk = (stat(misc_path, &st) == 0 && S_ISBLK(st.st_mode));
-        int had_fro = 0, old_fro = 0, old_blkro = 0;
-        if (is_blk) pabld_prepare_block_rw(misc_path, &had_fro, &old_fro, &old_blkro);
-        int fd = open(misc_path, O_RDWR | O_CLOEXEC);
-        if (fd >= 0) {
-            uint8_t zero[NOAVB_VBH_RECORD_BLOCK_SIZE];
-            memset(zero, 0, sizeof(zero));
-            uint64_t fsz = 0;
-            if (pabld_get_fd_byte_size(fd, &fsz) == 0 &&
-                fsz >= PABL_NO_AVB_VBH_MISC_OFFSET + sizeof(zero) &&
-                noavb_vbh_write_all(fd, zero, sizeof(zero), PABL_NO_AVB_VBH_MISC_OFFSET) == 0) {
-                (void)fsync(fd);
-            }
-            close(fd);
-        }
-        if (is_blk) pabld_restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
-    }
-}
-
-static int noavb_vbh_store(const PABL_NO_AVB_VBH_RECORD *rec, char *err, size_t err_sz)
-{
-    uint8_t block[NOAVB_VBH_RECORD_BLOCK_SIZE];
-    memset(block, 0, sizeof(block));
-    if (sizeof(*rec) > sizeof(block)) {
-        snprintf(err, err_sz, "VBH record larger than storage block");
-        return -1;
-    }
-    memcpy(block, rec, sizeof(*rec));
-    const char *tmp = NOAVB_VBH_FILE ".tmp";
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
-        snprintf(err, err_sz, "open %s failed: %s", tmp, strerror(errno));
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", path, strerror(errno));
         return -1;
     }
-    int ok = noavb_vbh_write_all(fd, block, sizeof(block), 0) == 0 && fsync(fd) == 0;
-    int saved = errno;
+    int rc = pabl_avb_extract_vbmeta_from_fd(fd, look_for_footer, out_vbm, max_vbm,
+                                             out_len, out_hdr_os, out_hdr_spl, err, err_sz);
     close(fd);
-    if (!ok) {
-        snprintf(err, err_sz, "write/fsync %s failed: %s", tmp, strerror(saved));
-        return -1;
-    }
-    if (rename(tmp, NOAVB_VBH_FILE) != 0) {
-        snprintf(err, err_sz, "rename %s failed: %s", NOAVB_VBH_FILE, strerror(errno));
-        return -1;
-    }
+    return rc;
+}
 
-    char misc_path[PATH_MAX];
-    if (pabld_resolve_real_part_dev("misc", misc_path, sizeof(misc_path)) != 0) {
-        snprintf(err, err_sz, "cannot resolve misc partition");
+/* Dynamically scan unallocated GPT gaps (<= 256 LBAs) on LUN4 for a raw top-level AVB0 image
+ * when vbmeta_a was removed from GPT and no explicit gpt_holes entry matched. */
+static int scan_lun4_gpt_gaps_for_vbmeta(uint8_t *out_vbm, size_t max_vbm, size_t *out_len,
+                                         uint64_t *out_lba, uint32_t *out_nlba,
+                                         char *out_src, size_t out_src_sz)
+{
+    char lun4_dev[PATH_MAX] = {0};
+    uint64_t lun4_sz = 0;
+    char lerr[128] = {0};
+    if (pabld_resolve_lun4_dev(NULL, 0, lun4_dev, sizeof(lun4_dev), &lun4_sz,
+                               lerr, sizeof(lerr)) != 0) {
         return -1;
     }
-    struct stat st;
-    int is_blk = (stat(misc_path, &st) == 0 && S_ISBLK(st.st_mode));
-    int had_fro = 0, old_fro = 0, old_blkro = 0;
-    if (is_blk) pabld_prepare_block_rw(misc_path, &had_fro, &old_fro, &old_blkro);
-    fd = open(misc_path, O_RDWR | O_CLOEXEC);
-    if (fd < 0) {
-        snprintf(err, err_sz, "open %s R/W failed: %s", misc_path, strerror(errno));
-        if (is_blk) pabld_restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
-        return -1;
-    }
-    uint64_t fsz = 0;
-    if (pabld_get_fd_byte_size(fd, &fsz) != 0 ||
-        fsz < PABL_NO_AVB_VBH_MISC_OFFSET + sizeof(block)) {
-        snprintf(err, err_sz, "%s too small for misc+0x%llx",
-                 misc_path, (unsigned long long)PABL_NO_AVB_VBH_MISC_OFFSET);
+    int fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+
+    uint8_t ghdr[92];
+    if (pread_exact_local(fd, ghdr, sizeof(ghdr), PABL_SECTOR_SIZE) != 0 ||
+        memcmp(ghdr, "EFI PART", 8) != 0) {
         close(fd);
-        if (is_blk) pabld_restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
         return -1;
     }
-    ok = noavb_vbh_write_all(fd, block, sizeof(block), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 && fsync(fd) == 0;
-    saved = errno;
-    uint8_t rb[NOAVB_VBH_RECORD_BLOCK_SIZE];
-    if (ok) {
-        ok = noavb_vbh_read_exact(fd, rb, sizeof(rb), PABL_NO_AVB_VBH_MISC_OFFSET) == 0 &&
-             memcmp(rb, block, sizeof(block)) == 0;
-        if (!ok) saved = EIO;
+    uint64_t first_usable = vbh_le64(ghdr + 40U);
+    uint64_t last_usable  = vbh_le64(ghdr + 48U);
+    uint64_t ent_lba      = vbh_le64(ghdr + 72U);
+    uint32_t num_ent      = vbh_le32(ghdr + 80U);
+    uint32_t ent_sz       = vbh_le32(ghdr + 84U);
+    if (first_usable > last_usable || num_ent == 0U || num_ent > 1024U ||
+        ent_sz < 128U || ent_sz > 4096U) {
+        close(fd);
+        return -1;
     }
+    size_t arr_bytes = (size_t)num_ent * (size_t)ent_sz;
+    uint8_t *ents = (uint8_t *)malloc(arr_bytes);
+    if (!ents) {
+        close(fd);
+        return -1;
+    }
+    if (pread_exact_local(fd, ents, arr_bytes, ent_lba * PABL_SECTOR_SIZE) != 0) {
+        free(ents);
+        close(fd);
+        return -1;
+    }
+
+    typedef struct { uint64_t first; uint64_t last; } lba_span_t;
+    lba_span_t *spans = (lba_span_t *)malloc(num_ent * sizeof(lba_span_t));
+    if (!spans) {
+        free(ents);
+        close(fd);
+        return -1;
+    }
+    size_t scnt = 0;
+    for (uint32_t i = 0; i < num_ent; i++) {
+        const uint8_t *e = ents + (size_t)i * ent_sz;
+        int zero_type = 1;
+        for (int k = 0; k < 16; k++) {
+            if (e[k] != 0) { zero_type = 0; break; }
+        }
+        if (zero_type) continue;
+        uint64_t fl = vbh_le64(e + 32U);
+        uint64_t ll = vbh_le64(e + 40U);
+        if (ll < fl) continue;
+        size_t pos = scnt;
+        while (pos > 0 && spans[pos - 1].first > fl) {
+            spans[pos] = spans[pos - 1];
+            pos--;
+        }
+        spans[pos].first = fl;
+        spans[pos].last = ll;
+        scnt++;
+    }
+    free(ents);
+
+    int found = -1;
+    uint64_t cursor = first_usable;
+    for (size_t i = 0; i <= scnt; i++) {
+        uint64_t gap_end = (i < scnt) ? (spans[i].first > 0 ? spans[i].first - 1ULL : 0ULL) : last_usable;
+        if (i < scnt && spans[i].first == 0ULL) {
+            if (spans[i].last + 1ULL > cursor) cursor = spans[i].last + 1ULL;
+            continue;
+        }
+        if (gap_end >= cursor) {
+            uint64_t gap_blks = gap_end - cursor + 1ULL;
+            if (gap_blks >= 1ULL && gap_blks <= 256ULL) {
+                uint64_t read_bytes = gap_blks * PABL_SECTOR_SIZE;
+                if (read_bytes > PABL_AVB_VBMETA_MAX_SIZE) read_bytes = PABL_AVB_VBMETA_MAX_SIZE;
+                if (read_bytes <= max_vbm &&
+                    (cursor * PABL_SECTOR_SIZE + read_bytes) <= lun4_sz &&
+                    pread_exact_local(fd, out_vbm, (size_t)read_bytes,
+                                      cursor * PABL_SECTOR_SIZE) == 0) {
+                    pabl_avb_vbmeta_hdr_t hdr;
+                    if (pabl_avb_parse_vbmeta_header(out_vbm, (size_t)read_bytes, &hdr, NULL, 0) == 0 &&
+                        hdr.pk_size > 0ULL &&
+                        pabl_avb_verify_vbmeta_hash(out_vbm, hdr.total_size, &hdr)) {
+                        *out_len = hdr.total_size;
+                        if (out_lba) *out_lba = cursor;
+                        if (out_nlba) *out_nlba = (uint32_t)gap_blks;
+                        if (out_src && out_src_sz) {
+                            snprintf(out_src, out_src_sz, "lun4-gap@%llu",
+                                     (unsigned long long)cursor);
+                        }
+                        found = 0;
+                        break;
+                    }
+                }
+            }
+        }
+        if (i < scnt && spans[i].last + 1ULL > cursor) {
+            cursor = spans[i].last + 1ULL;
+        }
+    }
+
+    free(spans);
     close(fd);
-    if (is_blk) pabld_restore_block_ro(misc_path, had_fro, old_fro, old_blkro);
-    if (!ok) {
-        snprintf(err, err_sz, "misc+0x%llx write/readback verify failed: %s",
-                 (unsigned long long)PABL_NO_AVB_VBH_MISC_OFFSET, strerror(saved));
+    return found;
+}
+
+static int try_read_configured_hole_vbm(const char *full_name, int prefer_loop_backing,
+                                        uint8_t *out_vbm, size_t max_vbm, size_t *out_len,
+                                        uint64_t *out_lba, uint32_t *out_nlba,
+                                        char *out_src, size_t out_src_sz,
+                                        char *err, size_t err_sz)
+{
+    const pabld_config_t *cfg = pabld_cfg();
+    if (prefer_loop_backing) {
+        for (size_t i = 0; i < g_loop_count; i++) {
+            if (g_loops[i].is_hole && strcmp(g_loops[i].byname_name, full_name) == 0) {
+                if (try_extract_vbm_file(g_loops[i].backing_path, 0, out_vbm, max_vbm,
+                                         out_len, NULL, NULL, err, err_sz) == 0) {
+                    if (g_loops[i].hole_index < cfg->gpt_hole_count) {
+                        if (out_lba) *out_lba = cfg->gpt_holes[g_loops[i].hole_index].first_lba;
+                        if (out_nlba) *out_nlba = (uint32_t)cfg->gpt_holes[g_loops[i].hole_index].num_lbas;
+                    }
+                    if (out_src && out_src_sz) {
+                        snprintf(out_src, out_src_sz, "hole-loop:%s", full_name);
+                    }
+                    return 0;
+                }
+            }
+        }
+    }
+
+    const pabl_gpt_hole_def_t *matched = NULL;
+    for (size_t i = 0; i < cfg->gpt_hole_count; i++) {
+        if (strcmp(cfg->gpt_holes[i].name, full_name) == 0) {
+            matched = &cfg->gpt_holes[i];
+            break;
+        }
+    }
+    if (matched) {
+        char lun4_dev[PATH_MAX] = {0};
+        uint64_t lun4_sz = 0;
+        if (pabld_resolve_lun4_dev(cfg->gpt_holes, cfg->gpt_hole_count,
+                                   lun4_dev, sizeof(lun4_dev), &lun4_sz, err, err_sz) == 0) {
+            uint64_t byte_off = matched->first_lba * PABL_SECTOR_SIZE;
+            uint64_t byte_len = matched->num_lbas * PABL_SECTOR_SIZE;
+            if (byte_len > PABL_AVB_VBMETA_MAX_SIZE) byte_len = PABL_AVB_VBMETA_MAX_SIZE;
+            if (byte_len > max_vbm) byte_len = max_vbm;
+            if (byte_off + byte_len <= lun4_sz) {
+                int fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    int ok = (pread_exact_local(fd, out_vbm, (size_t)byte_len, byte_off) == 0);
+                    close(fd);
+                    if (ok) {
+                        pabl_avb_vbmeta_hdr_t hdr;
+                        if (pabl_avb_parse_vbmeta_header(out_vbm, (size_t)byte_len, &hdr, err, err_sz) == 0) {
+                            *out_len = hdr.total_size;
+                            if (out_lba) *out_lba = matched->first_lba;
+                            if (out_nlba) *out_nlba = (uint32_t)matched->num_lbas;
+                            if (out_src && out_src_sz) {
+                                snprintf(out_src, out_src_sz, "lun4-hole:%s@%llu",
+                                         full_name, (unsigned long long)matched->first_lba);
+                            }
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+        char hole_file[PATH_MAX];
+        snprintf(hole_file, sizeof(hole_file), "%s/hole_%s.img", PABL_WORK_DIR, full_name);
+        if (try_extract_vbm_file(hole_file, 0, out_vbm, max_vbm, out_len, NULL, NULL, err, err_sz) == 0) {
+            if (out_lba) *out_lba = matched->first_lba;
+            if (out_nlba) *out_nlba = (uint32_t)matched->num_lbas;
+            if (out_src && out_src_sz) snprintf(out_src, out_src_sz, "work-hole:%s", full_name);
+            return 0;
+        }
+    }
+
+    if (strncmp(full_name, "vbmeta", 6) == 0) {
+        if (scan_lun4_gpt_gaps_for_vbmeta(out_vbm, max_vbm, out_len,
+                                          out_lba, out_nlba, out_src, out_src_sz) == 0) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int noavb_vbh_slice_reader(void *vctx,
+                                  const char *part_name,
+                                  const char *slot_suffix,
+                                  int is_top_vbmeta,
+                                  const uint8_t *expected_pk,
+                                  size_t expected_pk_len,
+                                  uint8_t *out_vbm,
+                                  size_t max_vbm,
+                                  size_t *out_vbm_len,
+                                  uint32_t *out_boot_hdr_os_ver,
+                                  uint32_t *out_boot_hdr_spl,
+                                  char *out_source,
+                                  size_t out_source_sz,
+                                  int *out_used_stock_ovr,
+                                  uint64_t *out_hole_first_lba,
+                                  uint32_t *out_hole_num_lbas,
+                                  char *err,
+                                  size_t err_sz)
+{
+    noavb_vbh_resolver_ctx_t *r = (noavb_vbh_resolver_ctx_t *)vctx;
+    int look_for_footer = (strncmp(part_name, "vbmeta", 6) != 0) ? 1 : 0;
+    char full_name[64];
+    snprintf(full_name, sizeof(full_name), "%s%s", part_name, slot_suffix ? slot_suffix : "");
+    if (out_used_stock_ovr) *out_used_stock_ovr = 0;
+    if (out_hole_first_lba) *out_hole_first_lba = 0ULL;
+    if (out_hole_num_lbas) *out_hole_num_lbas = 0U;
+
+    /* 1. Explicit caller override path (capture-vbh CLI or stage_boot during MIGRATE) */
+    const char *explicit_path = NULL;
+    if (is_top_vbmeta && r->vbmeta_override && r->vbmeta_override[0]) {
+        explicit_path = r->vbmeta_override;
+    } else if (strcmp(part_name, "boot") == 0 && r->boot_override && r->boot_override[0]) {
+        explicit_path = r->boot_override;
+    } else if (strcmp(part_name, "recovery") == 0 && r->recovery_override && r->recovery_override[0]) {
+        explicit_path = r->recovery_override;
+    } else if (strcmp(part_name, "vbmeta_system") == 0 &&
+               r->vbmeta_system_override && r->vbmeta_system_override[0]) {
+        explicit_path = r->vbmeta_system_override;
+    }
+    if (explicit_path) {
+        if (try_extract_vbm_file(explicit_path, look_for_footer, out_vbm, max_vbm,
+                                 out_vbm_len, out_boot_hdr_os_ver, out_boot_hdr_spl,
+                                 err, err_sz) != 0) {
+            return -1;
+        }
+        if (out_source && out_source_sz) {
+            snprintf(out_source, out_source_sz, "override:%s", part_name);
+        }
+        return 0;
+    }
+
+    /* 2. Physical partition (or --part-dir fixture directory) */
+    char phys_path[PATH_MAX] = {0};
+    int have_phys = 0;
+    if (r->part_dir && r->part_dir[0]) {
+        snprintf(phys_path, sizeof(phys_path), "%s/%s.img", r->part_dir, full_name);
+        if (access(phys_path, R_OK) == 0) {
+            have_phys = 1;
+        } else {
+            snprintf(phys_path, sizeof(phys_path), "%s/%s", r->part_dir, full_name);
+            if (access(phys_path, R_OK) == 0) {
+                have_phys = 1;
+            }
+        }
+    } else {
+        if (pabld_resolve_real_part_dev(full_name, phys_path, sizeof(phys_path)) == 0) {
+            have_phys = 1;
+        }
+    }
+
+    int phys_ok = 0;
+    size_t phys_len = 0;
+    uint32_t phys_os = 0U, phys_spl = 0U;
+    char phys_err[256] = {0};
+    if (have_phys) {
+        if (try_extract_vbm_file(phys_path, look_for_footer, out_vbm, max_vbm,
+                                 &phys_len, &phys_os, &phys_spl,
+                                 phys_err, sizeof(phys_err)) == 0) {
+            phys_ok = 1;
+            pabl_avb_vbmeta_hdr_t phdr;
+            int hash_ok = (pabl_avb_parse_vbmeta_header(out_vbm, phys_len, &phdr, NULL, 0) == 0 &&
+                           pabl_avb_verify_vbmeta_hash(out_vbm, phdr.total_size, &phdr));
+            if (hash_ok && pabl_avb_vbmeta_matches_pk(out_vbm, phys_len, expected_pk, expected_pk_len)) {
+                *out_vbm_len = phys_len;
+                if (out_boot_hdr_os_ver) *out_boot_hdr_os_ver = phys_os;
+                if (out_boot_hdr_spl) *out_boot_hdr_spl = phys_spl;
+                if (out_source && out_source_sz) {
+                    snprintf(out_source, out_source_sz, "%s:%s",
+                             (r->part_dir && r->part_dir[0]) ? "file" : "part", full_name);
+                }
+                return 0;
+            }
+        }
+    }
+
+    /* 3. LUN4 GPT hole / dynamic LUN4 GPT gap (when physical GPT entry is absent, e.g. vbmeta_a) */
+    if (!phys_ok && (!r->part_dir || !r->part_dir[0])) {
+        if (try_read_configured_hole_vbm(full_name, r->prefer_target_hole_loops,
+                                         out_vbm, max_vbm, out_vbm_len,
+                                         out_hole_first_lba, out_hole_num_lbas,
+                                         out_source, out_source_sz, err, err_sz) == 0) {
+            return 0;
+        }
+    }
+
+    /* 4. Stock archive fallback (e.g. recovery replaced by TWRP, or custom/GKI boot) */
+    const char *stock_root = (r->stock_root && r->stock_root[0]) ? r->stock_root : PABL_STOCK_DIR;
+    if (r->target_slot <= 1U) {
+        char spath[PATH_MAX];
+        snprintf(spath, sizeof(spath), "%s/%s/%s.img",
+                 stock_root, pabld_slot_name((int)r->target_slot), part_name);
+        if (access(spath, R_OK) == 0) {
+            uint8_t *tmp = (uint8_t *)malloc(max_vbm);
+            if (tmp) {
+                size_t slen = 0;
+                uint32_t sos = 0U, sspl = 0U;
+                char serr[256] = {0};
+                if (try_extract_vbm_file(spath, look_for_footer, tmp, max_vbm,
+                                         &slen, &sos, &sspl, serr, sizeof(serr)) == 0 &&
+                    pabl_avb_vbmeta_matches_pk(tmp, slen, expected_pk, expected_pk_len)) {
+                    memcpy(out_vbm, tmp, slen);
+                    free(tmp);
+                    *out_vbm_len = slen;
+                    if (out_boot_hdr_os_ver) *out_boot_hdr_os_ver = sos;
+                    if (out_boot_hdr_spl) *out_boot_hdr_spl = sspl;
+                    if (out_used_stock_ovr) *out_used_stock_ovr = 1;
+                    if (out_source && out_source_sz) {
+                        snprintf(out_source, out_source_sz, "stock/%s/%s",
+                                 pabld_slot_name((int)r->target_slot), part_name);
+                    }
+                    return 0;
+                }
+                free(tmp);
+            }
+        }
+    }
+
+    /* 5. If physical partition had a valid AVB0 (just mismatched key), return it so
+     * non-strict compute-vbh can inspect on-disk state while strict sync/capture rejects it. */
+    if (phys_ok) {
+        *out_vbm_len = phys_len;
+        if (out_boot_hdr_os_ver) *out_boot_hdr_os_ver = phys_os;
+        if (out_boot_hdr_spl) *out_boot_hdr_spl = phys_spl;
+        if (out_source && out_source_sz) {
+            snprintf(out_source, out_source_sz, "%s:%s(key-mismatch)",
+                     (r->part_dir && r->part_dir[0]) ? "file" : "part", full_name);
+        }
+        return 0;
+    }
+
+    if (err && err_sz && !err[0]) {
+        snprintf(err, err_sz, "%s",
+                 phys_err[0] ? phys_err : "partition not found in GPT, LUN4 holes, or stock archive");
+    }
+    return -1;
+}
+
+static int noavb_vbh_store_slot_record(const char *misc_override,
+                                       const PABL_NO_AVB_VBH_SLOT_RECORD *rec,
+                                       int force_write,
+                                       char *err, size_t err_sz)
+{
+    if (!rec || rec->TargetSlot > 1U) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid slot record");
         return -1;
     }
-    return 0;
+    PABL_NO_AVB_VBH_STORE store;
+    memset(&store, 0, sizeof(store));
+    int prev_state = PABL_NO_AVB_VBH_STATE_EMPTY;
+    char rerr[256] = {0};
+    (void)pabld_read_misc_vbh_store_path(misc_override, &store, &prev_state, rerr, sizeof(rerr));
+    if (prev_state != PABL_NO_AVB_VBH_STATE_VALID) {
+        memset(&store, 0, sizeof(store));
+    } else if (!force_write) {
+        PABL_NO_AVB_VBH_SLOT_RECORD a = store.Slots[rec->TargetSlot];
+        PABL_NO_AVB_VBH_SLOT_RECORD b = *rec;
+        a.CapturedUnixTime = 0ULL;
+        b.CapturedUnixTime = 0ULL;
+        if (memcmp(&a, &b, sizeof(a)) == 0) {
+            return 0;
+        }
+    }
+
+    store.Slots[rec->TargetSlot] = *rec;
+    store.UpdatedUnixTime = rec->CapturedUnixTime;
+    return pabld_write_misc_vbh_store_path(misc_override, &store, err, err_sz);
+}
+
+int pabld_sync_noavb_vbh(const char *misc_override, const char *part_dir,
+                         const char *stock_root, int slot_mode, int force_write,
+                         char *err, size_t err_sz)
+{
+    pabld_load_config();
+    uint64_t now = (uint64_t)time(NULL);
+    if (now == 0ULL || now > PABL_NO_AVB_VBH_MAX_UNIX_TIME) {
+        now = 1798099200ULL;
+    }
+
+    int run_slots[2] = {0, 0};
+    if (slot_mode == 0) run_slots[0] = 1;
+    else if (slot_mode == 1) run_slots[1] = 1;
+    else { run_slots[0] = 1; run_slots[1] = 1; }
+
+    PABL_NO_AVB_VBH_STORE prev;
+    memset(&prev, 0, sizeof(prev));
+    int prev_state = PABL_NO_AVB_VBH_STATE_EMPTY;
+    char rerr[256] = {0};
+    (void)pabld_read_misc_vbh_store_path(misc_override, &prev, &prev_state, rerr, sizeof(rerr));
+
+    PABL_NO_AVB_VBH_STORE next;
+    memset(&next, 0, sizeof(next));
+    if (prev_state == PABL_NO_AVB_VBH_STATE_VALID) {
+        next = prev;
+    }
+    next.UpdatedUnixTime = now;
+
+    int synced_any = 0;
+    int changed = (prev_state != PABL_NO_AVB_VBH_STATE_VALID) ? 1 : 0;
+    char last_err[256] = {0};
+
+    for (unsigned s = 0; s < 2U; s++) {
+        if (!run_slots[s]) continue;
+        noavb_vbh_resolver_ctx_t rctx;
+        memset(&rctx, 0, sizeof(rctx));
+        rctx.target_slot = s;
+        rctx.part_dir = part_dir;
+        rctx.stock_root = stock_root;
+        pabl_noavb_vbh_detail_t detail;
+        char serr[256] = {0};
+        if (pabl_noavb_vbh_compute_slot(s, now, 1 /* strict OEM chain auth */,
+                                        noavb_vbh_slice_reader, &rctx,
+                                        &detail, serr, sizeof(serr)) == 0) {
+            if (!changed) {
+                PABL_NO_AVB_VBH_SLOT_RECORD a = prev.Slots[s];
+                PABL_NO_AVB_VBH_SLOT_RECORD b = detail.record;
+                a.CapturedUnixTime = 0ULL;
+                b.CapturedUnixTime = 0ULL;
+                if (memcmp(&a, &b, sizeof(a)) != 0) {
+                    changed = 1;
+                }
+            }
+            next.Slots[s] = detail.record;
+            synced_any = 1;
+        } else {
+            snprintf(last_err, sizeof(last_err), "slot%s: %s",
+                     pabld_slot_suffix((int)s), serr);
+        }
+    }
+
+    if (!synced_any) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "%s",
+                     last_err[0] ? last_err : "failed to compute standard AVB2 VBHash for any slot");
+        }
+        return -1;
+    }
+
+    if (!force_write && !changed) {
+        return 0;
+    }
+    return pabld_write_misc_vbh_store_path(misc_override, &next, err, err_sz);
 }
 
 static void capture_noavb_vbh_for_migration(int target_slot, const char *stage_boot)
 {
     char cerr[256] = {0};
     if (target_slot != 0 && target_slot != 1) return;
-    if (!noavb_vbh_has_hole()) {
-        pabld_log_msg("INFO", "NO_AVB VBH: no vbmeta GPT hole configured; static baseline only");
-        return;
-    }
-    char root_name[32];
-    char root_path[PATH_MAX] = {0};
-    snprintf(root_name, sizeof(root_name), "vbmeta%s", pabld_slot_suffix(target_slot));
-    noavb_vbh_open_ctx_t octx = { .target_slot = (unsigned)target_slot };
-    if (noavb_vbh_open_target_stock(&octx, "vbmeta", root_path, sizeof(root_path)) != 0) {
-        snprintf(cerr, sizeof(cerr), "target stock %s not found", root_name);
-        goto failed;
-    }
-    int root_fd = open(root_path, O_RDONLY | O_CLOEXEC);
-    int boot_fd = open(stage_boot, O_RDONLY | O_CLOEXEC);
-    if (root_fd < 0 || boot_fd < 0) {
-        snprintf(cerr, sizeof(cerr), "open root/boot stock failed: %s", strerror(errno));
-        if (root_fd >= 0) close(root_fd);
-        if (boot_fd >= 0) close(boot_fd);
-        goto failed;
-    }
-    PABL_NO_AVB_VBH_RECORD rec;
+
     uint64_t now = (uint64_t)time(NULL);
-    int crc = pabl_noavb_vbh_capture(root_fd, boot_fd, (unsigned)target_slot, now,
-                                     noavb_vbh_open_target_stock, &octx, &rec, cerr, sizeof(cerr));
-    close(root_fd);
-    close(boot_fd);
-    if (crc != 0) goto failed;
-    if (noavb_vbh_store(&rec, cerr, sizeof(cerr)) != 0) goto failed;
+    if (now == 0ULL || now > PABL_NO_AVB_VBH_MAX_UNIX_TIME) {
+        now = 1798099200ULL;
+    }
+
+    noavb_vbh_resolver_ctx_t rctx;
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.target_slot = (unsigned)target_slot;
+    rctx.boot_override = stage_boot;
+    rctx.prefer_target_hole_loops = 1;
+
+    pabl_noavb_vbh_detail_t detail;
+    if (pabl_noavb_vbh_compute_slot((unsigned)target_slot, now, 1 /* strict OEM chain auth */,
+                                    noavb_vbh_slice_reader, &rctx,
+                                    &detail, cerr, sizeof(cerr)) != 0) {
+        goto failed;
+    }
+    if (noavb_vbh_store_slot_record(NULL, &detail.record, 1 /* force */, cerr, sizeof(cerr)) != 0) {
+        goto failed;
+    }
+
+    /* Best-effort sync of the current active slot as well if not yet cached */
+    if (g_active_slot == 0 || g_active_slot == 1) {
+        char aerr[128] = {0};
+        (void)pabld_sync_noavb_vbh(NULL, NULL, NULL, g_active_slot, 0, aerr, sizeof(aerr));
+    }
+
     char hex[65];
-    pabl_sha256_hex(rec.VbhDigest, hex);
-    pabld_log_msg("INFO", "NO_AVB VBH: captured stock target%s chain slices=%u size=%u sha256=%s os=0x%x spl=0x%x -> misc+0x%llx",
-                  pabld_slot_suffix(target_slot), rec.SliceCount, rec.VbhSize, hex,
-                  rec.OsVersion, rec.SecurityPatch,
+    pabl_sha256_hex(detail.record.VbhSha256, hex);
+    pabld_log_msg("INFO",
+                  "NO_AVB VBH: captured AOSP libavb target%s chain slices=%u size=%u alg=%s vbh_sha256=%s os=0x%x spl=0x%x -> misc+0x%llx",
+                  pabld_slot_suffix(target_slot), detail.record.SliceCount, detail.record.VbhSize,
+                  PablNoAvbAlgHashName(detail.record.AlgorithmType), hex,
+                  detail.record.OsVersion, detail.record.SecurityPatch,
                   (unsigned long long)PABL_NO_AVB_VBH_MISC_OFFSET);
     return;
+
 failed:
-    pabld_log_msg("WARN", "NO_AVB VBH: stock capture skipped (%s); record invalidated, next boot keeps live or version-matched fallback",
-                  cerr[0] ? cerr : "unknown error");
-    noavb_vbh_clear_all();
-}
-
-typedef struct {
-    unsigned    target_slot;
-    const char *vbmeta_path;
-    const char *recovery_path;
-    const char *vbmeta_system_path;
-} noavb_vbh_manual_ctx_t;
-
-static int noavb_vbh_manual_resolver(void *vctx, const char *base,
-                                     char *out, size_t out_sz)
-{
-    const noavb_vbh_manual_ctx_t *m = (const noavb_vbh_manual_ctx_t *)vctx;
-    const char *explicit_path = NULL;
-    if (strcmp(base, "vbmeta") == 0) explicit_path = m->vbmeta_path;
-    else if (strcmp(base, "recovery") == 0) explicit_path = m->recovery_path;
-    else if (strcmp(base, "vbmeta_system") == 0) explicit_path = m->vbmeta_system_path;
-    if (explicit_path && explicit_path[0]) {
-        int n = snprintf(out, out_sz, "%s", explicit_path);
-        return (n > 0 && (size_t)n < out_sz) ? 0 : -1;
-    }
-    noavb_vbh_open_ctx_t fallback = { .target_slot = m->target_slot };
-    return noavb_vbh_open_target_stock(&fallback, base, out, out_sz);
+    pabld_log_msg("WARN",
+                  "NO_AVB VBH: target%s stock capture skipped (%s); invalidated target slot record only",
+                  pabld_slot_suffix(target_slot), cerr[0] ? cerr : "unknown error");
+    (void)pabld_clear_misc_vbh_slot_path(NULL, target_slot);
 }
 
 int pabld_cmd_capture_vbh(int argc, char **argv)
@@ -1070,6 +1396,7 @@ int pabld_cmd_capture_vbh(int argc, char **argv)
     const char *boot_path = NULL;
     const char *recovery_path = NULL;
     const char *system_path = NULL;
+    const char *misc_override = NULL;
     for (int i = 2; i < argc; i++) {
         const char *opt = argv[i];
         const char **dst = NULL;
@@ -1078,6 +1405,7 @@ int pabld_cmd_capture_vbh(int argc, char **argv)
         else if (strcmp(opt, "--boot") == 0) dst = &boot_path;
         else if (strcmp(opt, "--recovery") == 0) dst = &recovery_path;
         else if (strcmp(opt, "--vbmeta-system") == 0) dst = &system_path;
+        else if (strcmp(opt, "--misc-file") == 0) dst = &misc_override;
         if (!dst || i + 1 >= argc) {
             fprintf(stderr, "capture-vbh: unknown option or missing value: %s\n", opt);
             return 2;
@@ -1087,74 +1415,300 @@ int pabld_cmd_capture_vbh(int argc, char **argv)
     if (!root_path || !root_path[0] || !boot_path || !boot_path[0] || !slot_arg || !slot_arg[0]) {
         fprintf(stderr,
                 "Usage: %s capture-vbh --slot active|a|b --vbmeta <stock_vbmeta.img> --boot <stock_boot.img> "
-                "[--recovery <stock_recovery.img>] [--vbmeta-system <stock_vbmeta_system.img>]\n"
-                "  Pass unmodified images from the new firmware. Omitted recovery/vbmeta-system are read from the selected physical slot.\n",
+                "[--recovery <stock_recovery.img>] [--vbmeta-system <stock_vbmeta_system.img>] [--misc-file <path>]\n"
+                "  Pass unmodified images from the new firmware. Omitted chained partitions are resolved from the selected slot or stock/ archive.\n",
                 argv[0]);
         return 2;
     }
     pabld_load_config();
     pabld_ensure_plugin_paths_init(argv[0]);
-    pabld_ensure_dirs();
+    if (!misc_override) {
+        pabld_ensure_dirs();
+    }
     int target_slot = -1;
     if (strcasecmp(slot_arg, "active") == 0) {
         target_slot = pabld_detect_active_slot();
-    } else if (strcasecmp(slot_arg, "a") == 0) {
+    } else if (strcasecmp(slot_arg, "a") == 0 || strcasecmp(slot_arg, "_a") == 0) {
         target_slot = 0;
-    } else if (strcasecmp(slot_arg, "b") == 0) {
+    } else if (strcasecmp(slot_arg, "b") == 0 || strcasecmp(slot_arg, "_b") == 0) {
         target_slot = 1;
     }
     if (target_slot != 0 && target_slot != 1) {
         fprintf(stderr, "capture-vbh: invalid slot '%s' (use active, a or b)\n", slot_arg);
         return 2;
     }
-    if (!noavb_vbh_has_hole()) {
-        fprintf(stderr, "capture-vbh: device has no configured NO_AVB vbmeta GPT hole; refusing to store an unused record\n");
-        return 1;
-    }
-    int root_fd = open(root_path, O_RDONLY | O_CLOEXEC);
-    if (root_fd < 0) {
-        fprintf(stderr, "capture-vbh: open --vbmeta %s failed: %s; invalidated existing record\n",
-                root_path, strerror(errno));
-        noavb_vbh_clear_all();
-        return 1;
-    }
-    int boot_fd = open(boot_path, O_RDONLY | O_CLOEXEC);
-    if (boot_fd < 0) {
-        fprintf(stderr, "capture-vbh: open --boot %s failed: %s; invalidated existing record\n",
-                boot_path, strerror(errno));
-        close(root_fd);
-        noavb_vbh_clear_all();
-        return 1;
-    }
-    noavb_vbh_manual_ctx_t mctx = {
-        .target_slot = (unsigned)target_slot,
-        .vbmeta_path = root_path,
-        .recovery_path = recovery_path,
-        .vbmeta_system_path = system_path,
-    };
-    PABL_NO_AVB_VBH_RECORD rec;
-    char cerr[256] = {0};
+
     uint64_t now = (uint64_t)time(NULL);
-    int crc = pabl_noavb_vbh_capture(root_fd, boot_fd, (unsigned)target_slot, now,
-                                     noavb_vbh_manual_resolver, &mctx, &rec, cerr, sizeof(cerr));
-    close(root_fd);
-    close(boot_fd);
-    if (crc != 0) {
-        fprintf(stderr, "capture-vbh: capture failed: %s; invalidated existing record\n",
-                cerr[0] ? cerr : "unknown error");
-        noavb_vbh_clear_all();
+    if (now == 0ULL || now > PABL_NO_AVB_VBH_MAX_UNIX_TIME) {
+        now = 1798099200ULL;
+    }
+    noavb_vbh_resolver_ctx_t mctx;
+    memset(&mctx, 0, sizeof(mctx));
+    mctx.target_slot = (unsigned)target_slot;
+    mctx.vbmeta_override = root_path;
+    mctx.boot_override = boot_path;
+    mctx.recovery_override = recovery_path;
+    mctx.vbmeta_system_override = system_path;
+
+    pabl_noavb_vbh_detail_t detail;
+    char cerr[256] = {0};
+    if (pabl_noavb_vbh_compute_slot((unsigned)target_slot, now, 1 /* strict OEM chain auth */,
+                                    noavb_vbh_slice_reader, &mctx, &detail,
+                                    cerr, sizeof(cerr)) != 0) {
+        fprintf(stderr, "capture-vbh: capture failed: %s; invalidated slot %s record\n",
+                cerr[0] ? cerr : "unknown error", pabld_slot_suffix(target_slot));
+        (void)pabld_clear_misc_vbh_slot_path(misc_override, target_slot);
         return 1;
     }
-    if (noavb_vbh_store(&rec, cerr, sizeof(cerr)) != 0) {
+    if (noavb_vbh_store_slot_record(misc_override, &detail.record, 1 /* force */,
+                                    cerr, sizeof(cerr)) != 0) {
         fprintf(stderr, "capture-vbh: store failed: %s\n", cerr[0] ? cerr : "unknown error");
-        noavb_vbh_clear_all();
+        (void)pabld_clear_misc_vbh_slot_path(misc_override, target_slot);
         return 1;
     }
     char hex[65] = {0};
-    pabl_sha256_hex(rec.VbhDigest, hex);
-    printf("capture-vbh: captured slot=%s slices=%u size=%u os=0x%x spl=0x%x vbmeta_chain_sha256=%s\n",
-           pabld_slot_suffix(target_slot), rec.SliceCount, rec.VbhSize,
-           rec.OsVersion, rec.SecurityPatch, hex);
+    pabl_sha256_hex(detail.record.VbhSha256, hex);
+    printf("capture-vbh: captured slot=%s slices=%u size=%u alg=%s os=0x%x spl=0x%x vbmeta_chain_sha256=%s\n",
+           pabld_slot_suffix(target_slot), detail.record.SliceCount, detail.record.VbhSize,
+           PablNoAvbAlgHashName(detail.record.AlgorithmType),
+           detail.record.OsVersion, detail.record.SecurityPatch, hex);
+    return 0;
+}
+
+static void emit_vbh_detail_json(const char *slot_sfx, const pabl_noavb_vbh_detail_t *d)
+{
+    char vbh_hex[65], cmd_hex[129], root_hex[65], pk_hex[65];
+    pabl_sha256_hex(d->record.VbhSha256, vbh_hex);
+    if ((d->record.Flags & PABL_NO_AVB_VBH_FLAG_SHA512) != 0U) {
+        pabl_sha512_hex(d->record.CmdlineDigest, cmd_hex);
+    } else {
+        pabl_sha256_hex(d->record.CmdlineDigest, cmd_hex);
+    }
+    pabl_sha256_hex(d->record.RootDigest, root_hex);
+    pabl_sha256_hex(d->record.OemPkSha256, pk_hex);
+
+    printf("{\"slot\":"); pabld_print_json_escaped(slot_sfx);
+    printf(",\"hash_alg\":"); pabld_print_json_escaped(PablNoAvbAlgHashName(d->record.AlgorithmType));
+    printf(",\"algorithm_type\":%u", d->record.AlgorithmType);
+    printf(",\"total_vbmeta_size\":%u", d->record.VbhSize);
+    printf(",\"slice_count\":%u", d->record.SliceCount);
+    printf(",\"vbh_sha256\":"); pabld_print_json_escaped(vbh_hex);
+    printf(",\"cmdline_digest\":"); pabld_print_json_escaped(cmd_hex);
+    printf(",\"root_vbmeta_sha256\":"); pabld_print_json_escaped(root_hex);
+    printf(",\"oem_pk_sha256\":"); pabld_print_json_escaped(pk_hex);
+    printf(",\"os_version\":%u", d->record.OsVersion);
+    printf(",\"security_patch\":%u", d->record.SecurityPatch);
+    printf(",\"all_chain_keys_match\":%s", d->all_chain_keys_match ? "true" : "false");
+    printf(",\"all_hashes_ok\":%s", d->all_hashes_ok ? "true" : "false");
+    printf(",\"hashtree_disabled\":%s",
+           ((d->record.Flags & PABL_NO_AVB_VBH_FLAG_HT_DISABLED) != 0U) ? "true" : "false");
+    printf(",\"verification_disabled\":%s",
+           ((d->record.Flags & PABL_NO_AVB_VBH_FLAG_VER_DISABLED) != 0U) ? "true" : "false");
+    printf(",\"used_stock_override\":%s",
+           ((d->record.Flags & PABL_NO_AVB_VBH_FLAG_STOCK_OVR) != 0U) ? "true" : "false");
+    printf(",\"vbmeta_hole_first_lba\":%llu", (unsigned long long)d->record.VbmetaHoleFirstLba);
+    printf(",\"vbmeta_hole_num_lbas\":%u", d->record.VbmetaHoleNumLbas);
+    printf(",\"slices\":[");
+    for (size_t i = 0; i < d->slice_count; i++) {
+        char sh[65];
+        pabl_sha256_hex(d->slices[i].sha256, sh);
+        if (i > 0) putchar(',');
+        printf("{\"name\":"); pabld_print_json_escaped(d->slices[i].part_name);
+        printf(",\"source\":"); pabld_print_json_escaped(d->slices[i].source);
+        printf(",\"size\":%u", d->slices[i].size);
+        printf(",\"pk_matched\":%s", d->slices[i].pk_matched ? "true" : "false");
+        printf(",\"hash_ok\":%s", d->slices[i].hash_ok ? "true" : "false");
+        printf(",\"used_stock_override\":%s", d->slices[i].used_stock_ovr ? "true" : "false");
+        printf(",\"sha256\":"); pabld_print_json_escaped(sh);
+        printf("}");
+    }
+    printf("]}");
+}
+
+int pabld_cmd_compute_vbh(int argc, char **argv)
+{
+    int slot_mode = -1; /* -1=active, 0=_a, 1=_b, 2=both */
+    int json_out = 0;
+    const char *part_dir = NULL;
+    const char *stock_root = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc) {
+            const char *sv = argv[++i];
+            if (strcasecmp(sv, "active") == 0) slot_mode = -1;
+            else if (strcasecmp(sv, "a") == 0 || strcasecmp(sv, "_a") == 0) slot_mode = 0;
+            else if (strcasecmp(sv, "b") == 0 || strcasecmp(sv, "_b") == 0) slot_mode = 1;
+            else if (strcasecmp(sv, "ab") == 0 || strcasecmp(sv, "both") == 0) slot_mode = 2;
+            else {
+                fprintf(stderr, "compute-vbh: invalid --slot '%s' (expected active|a|b|ab)\n", sv);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--part-dir") == 0 && i + 1 < argc) {
+            part_dir = argv[++i];
+        } else if (strcmp(argv[i], "--stock-dir") == 0 && i + 1 < argc) {
+            stock_root = argv[++i];
+        } else {
+            fprintf(stderr, "compute-vbh: unknown option or missing value: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    pabld_load_config();
+    if (slot_mode < 0) {
+        slot_mode = pabld_detect_active_slot();
+        if (slot_mode < 0) slot_mode = 0;
+    }
+    int slots[2] = { (slot_mode == 0 || slot_mode == 2), (slot_mode == 1 || slot_mode == 2) };
+    uint64_t now = (uint64_t)time(NULL);
+    if (now == 0ULL || now > PABL_NO_AVB_VBH_MAX_UNIX_TIME) now = 1798099200ULL;
+
+    if (json_out) printf("{\"slots\":[");
+    int first = 1, any_ok = 0;
+    for (unsigned s = 0; s < 2U; s++) {
+        if (!slots[s]) continue;
+        noavb_vbh_resolver_ctx_t rctx;
+        memset(&rctx, 0, sizeof(rctx));
+        rctx.target_slot = s;
+        rctx.part_dir = part_dir;
+        rctx.stock_root = stock_root;
+        pabl_noavb_vbh_detail_t d;
+        char err[256] = {0};
+        if (pabl_noavb_vbh_compute_slot(s, now, 0 /* non-strict inspection */,
+                                        noavb_vbh_slice_reader, &rctx, &d, err, sizeof(err)) != 0) {
+            if (!json_out) {
+                fprintf(stderr, "compute-vbh slot%s failed: %s\n", pabld_slot_suffix((int)s), err);
+            }
+            continue;
+        }
+        any_ok = 1;
+        if (json_out) {
+            if (!first) putchar(',');
+            first = 0;
+            emit_vbh_detail_json(pabld_slot_suffix((int)s), &d);
+        } else {
+            char vbh_hex[65], cmd_hex[129], pk_hex[65];
+            pabl_sha256_hex(d.record.VbhSha256, vbh_hex);
+            if ((d.record.Flags & PABL_NO_AVB_VBH_FLAG_SHA512) != 0U) {
+                pabl_sha512_hex(d.record.CmdlineDigest, cmd_hex);
+            } else {
+                pabl_sha256_hex(d.record.CmdlineDigest, cmd_hex);
+            }
+            pabl_sha256_hex(d.record.OemPkSha256, pk_hex);
+            printf("Slot %s (AOSP libavb AVB 2.0):\n", pabld_slot_suffix((int)s));
+            printf("  hash_alg          : %s (alg=%u)\n",
+                   PablNoAvbAlgHashName(d.record.AlgorithmType), d.record.AlgorithmType);
+            printf("  total_vbmeta_size : %u (%u slices)\n", d.record.VbhSize, d.record.SliceCount);
+            printf("  vbh_sha256 (KM)   : %s\n", vbh_hex);
+            printf("  vbmeta.digest     : %s\n", cmd_hex);
+            printf("  oem_pk_sha256     : %s\n", pk_hex);
+            printf("  os_ver / spl      : 0x%x / 0x%x\n", d.record.OsVersion, d.record.SecurityPatch);
+            printf("  chain_auth        : keys_match=%s hashes_ok=%s stock_override=%s\n",
+                   d.all_chain_keys_match ? "yes" : "no",
+                   d.all_hashes_ok ? "yes" : "no",
+                   ((d.record.Flags & PABL_NO_AVB_VBH_FLAG_STOCK_OVR) != 0U) ? "yes" : "no");
+            for (size_t k = 0; k < d.slice_count; k++) {
+                char sh[65];
+                pabl_sha256_hex(d.slices[k].sha256, sh);
+                printf("    [%zu] %-16s %6u B  src=%-24s pk=%s hash=%s sha256=%.16s...\n",
+                       k, d.slices[k].part_name, d.slices[k].size, d.slices[k].source,
+                       d.slices[k].pk_matched ? "OK" : "DIFF",
+                       d.slices[k].hash_ok ? "OK" : "ERR", sh);
+            }
+        }
+    }
+    if (json_out) printf("]}\n");
+    return any_ok ? 0 : 1;
+}
+
+int pabld_cmd_sync_vbh(int argc, char **argv)
+{
+    int slot_mode = 2; /* both slots by default */
+    int force = 0;
+    int json_out = 0;
+    const char *misc_override = NULL;
+    const char *part_dir = NULL;
+    const char *stock_root = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--force") == 0) {
+            force = 1;
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc) {
+            const char *sv = argv[++i];
+            if (strcasecmp(sv, "active") == 0) {
+                slot_mode = pabld_detect_active_slot();
+                if (slot_mode < 0) slot_mode = 0;
+            } else if (strcasecmp(sv, "a") == 0 || strcasecmp(sv, "_a") == 0) slot_mode = 0;
+            else if (strcasecmp(sv, "b") == 0 || strcasecmp(sv, "_b") == 0) slot_mode = 1;
+            else if (strcasecmp(sv, "ab") == 0 || strcasecmp(sv, "both") == 0) slot_mode = 2;
+            else {
+                fprintf(stderr, "sync-vbh: invalid --slot '%s' (expected active|a|b|ab)\n", sv);
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else if (strcmp(argv[i], "--part-dir") == 0 && i + 1 < argc) {
+            part_dir = argv[++i];
+        } else if (strcmp(argv[i], "--stock-dir") == 0 && i + 1 < argc) {
+            stock_root = argv[++i];
+        } else {
+            fprintf(stderr, "sync-vbh: unknown option or missing value: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    if (!misc_override) {
+        pabld_ensure_dirs();
+    }
+    char err[256] = {0};
+    if (pabld_sync_noavb_vbh(misc_override, part_dir, stock_root, slot_mode, force,
+                             err, sizeof(err)) != 0) {
+        fprintf(stderr, "sync-vbh failed: %s\n", err);
+        return 1;
+    }
+
+    PABL_NO_AVB_VBH_STORE store;
+    int st = PABL_NO_AVB_VBH_STATE_EMPTY;
+    if (pabld_read_misc_vbh_store_path(misc_override, &store, &st, err, sizeof(err)) != 0 ||
+        st != PABL_NO_AVB_VBH_STATE_VALID) {
+        fprintf(stderr, "sync-vbh readback failed: %s\n", err);
+        return 1;
+    }
+
+    if (json_out) {
+        printf("{\"ok\":true,\"slots\":{");
+        for (int s = 0; s < 2; s++) {
+            if (s > 0) putchar(',');
+            printf("\"%s\":{", pabld_slot_suffix(s));
+            if ((store.Slots[s].Flags & PABL_NO_AVB_VBH_FLAG_VALID) != 0U) {
+                char vh[65];
+                pabl_sha256_hex(store.Slots[s].VbhSha256, vh);
+                printf("\"valid\":true,\"vbh_sha256\":"); pabld_print_json_escaped(vh);
+                printf(",\"total_vbmeta_size\":%u,\"slice_count\":%u,\"chain_ok\":%s,\"stock_override\":%s",
+                       store.Slots[s].VbhSize, store.Slots[s].SliceCount,
+                       ((store.Slots[s].Flags & PABL_NO_AVB_VBH_FLAG_CHAIN_OK) != 0U) ? "true" : "false",
+                       ((store.Slots[s].Flags & PABL_NO_AVB_VBH_FLAG_STOCK_OVR) != 0U) ? "true" : "false");
+            } else {
+                printf("\"valid\":false");
+            }
+            printf("}");
+        }
+        printf("}}\n");
+    } else {
+        printf("OK: synced misc+0x3000 AOSP libavb VBHash store\n");
+        for (int s = 0; s < 2; s++) {
+            if ((store.Slots[s].Flags & PABL_NO_AVB_VBH_FLAG_VALID) != 0U) {
+                char vh[65];
+                pabl_sha256_hex(store.Slots[s].VbhSha256, vh);
+                printf("  slot%s: slices=%u size=%u alg=%s vbh_sha256=%s\n",
+                       pabld_slot_suffix(s), store.Slots[s].SliceCount, store.Slots[s].VbhSize,
+                       PablNoAvbAlgHashName(store.Slots[s].AlgorithmType), vh);
+            }
+        }
+    }
     return 0;
 }
 

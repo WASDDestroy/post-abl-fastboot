@@ -1,7 +1,12 @@
 #ifndef PABL_PABLD_MISC_OPS_H
 #define PABL_PABLD_MISC_OPS_H
 
+#ifndef PABL_HOST_BUILD
+#define PABL_HOST_BUILD 1
+#endif
+
 #include "common.h"
+#include <Library/NoAvbStockVbhRecord.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -10,7 +15,7 @@
 extern "C" {
 #endif
 
-/* Misc partition wrappers (0x1000 config/oneshot, 0x2000 update hint, 0x2100 RTC anchor) */
+/* Misc partition wrappers (0x1000 config/oneshot, 0x2000 update hint, 0x2100 RTC anchor, 0x3000 AVB2 VBH store) */
 int pabld_resolve_misc_target(const char *override_path, char *out_path, size_t out_sz);
 int pabld_read_misc_update_hint_path(const char *misc_override, pabl_update_hint_t *out_hint,
                                      int *out_state, char *err, size_t err_sz);
@@ -28,6 +33,12 @@ int pabld_read_misc_rtc_anchor_path(const char *misc_override, pabl_rtc_anchor_t
 int pabld_write_misc_rtc_anchor_path(const char *misc_override, const pabl_rtc_anchor_t *anchor,
                                      char *err, size_t err_sz);
 int pabld_sync_misc_rtc_anchor(const char *misc_override, int force_write, int quiet_kmsg);
+
+int pabld_read_misc_vbh_store_path(const char *misc_override, PABL_NO_AVB_VBH_STORE *out_store,
+                                   int *out_state, char *err, size_t err_sz);
+int pabld_write_misc_vbh_store_path(const char *misc_override, const PABL_NO_AVB_VBH_STORE *store,
+                                    char *err, size_t err_sz);
+int pabld_clear_misc_vbh_slot_path(const char *misc_override, int slot_to_clear);
 
 /* PABL-FB slot probing & pinned pabl_fb.img helpers */
 int pabld_probe_slot_has_pabl(const char *override_path, const char *slot_sfx,

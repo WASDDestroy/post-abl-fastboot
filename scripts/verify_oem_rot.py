@@ -305,6 +305,11 @@ def verify_fastboot(serial: Optional[str], stock_info: Optional[dict[str, Any]])
         "oem-rot-os-ver",
         "oem-rot-spl",
         "oem-rot-frs",
+        "oem-rot-vbh-source",
+        "oem-rot-vbh-sha256",
+        "oem-rot-vbh-size",
+        "oem-rot-vbh-slices",
+        "oem-rot-vbh-alg",
     ]
     vals = {v: parse_fastboot_getvar(serial, v) for v in vars_to_read}
     for k, v in vals.items():
@@ -352,6 +357,13 @@ def verify_fastboot(serial: Optional[str], stock_info: Optional[dict[str, Any]])
         failures.append(f"Expected oem-rot-frs ready/pending-fdr, got {vals['oem-rot-frs']!r}")
     if "frs_devinfo:" not in combined:
         failures.append("`fastboot oem verify-oem-rot` output missing frs_devinfo line")
+    if len(vals["oem-rot-vbh-sha256"]) != 64:
+        failures.append(f"Invalid oem-rot-vbh-sha256: {vals['oem-rot-vbh-sha256']!r}")
+    if not (
+        vals["oem-rot-vbh-source"].startswith("avb2-")
+        or vals["oem-rot-vbh-source"].startswith("stock-avb-chain-")
+    ):
+        failures.append(f"Expected standard AVB2 VBH source, got {vals['oem-rot-vbh-source']!r}")
 
     if stock_info is not None:
         if vals["oem-rot-pk-sha256"] != stock_info["pk_sha256"]:
@@ -405,6 +417,11 @@ def verify_adb(serial: Optional[str], stock_info: Optional[dict[str, Any]]) -> b
     props = [
         "ro.boot.verifiedbootstate",
         "ro.boot.vbmeta.device_state",
+        "ro.boot.vbmeta.hash_alg",
+        "ro.boot.vbmeta.size",
+        "ro.boot.vbmeta.digest",
+        "ro.boot.veritymode",
+        "ro.boot.veritymode.managed",
         "ro.boot.flash.locked",
         "ro.boot.slot_suffix",
     ]
@@ -419,6 +436,12 @@ def verify_adb(serial: Optional[str], stock_info: Optional[dict[str, Any]]) -> b
         failures.append(f"Expected verifiedbootstate=green, got {prop_vals['ro.boot.verifiedbootstate']!r}")
     if prop_vals["ro.boot.vbmeta.device_state"] != "locked":
         failures.append(f"Expected vbmeta.device_state=locked, got {prop_vals['ro.boot.vbmeta.device_state']!r}")
+    if prop_vals["ro.boot.veritymode"] not in ("enforcing", "disabled"):
+        failures.append(f"Expected veritymode=enforcing|disabled, got {prop_vals['ro.boot.veritymode']!r}")
+    if prop_vals["ro.boot.veritymode.managed"] != "yes":
+        failures.append(f"Expected veritymode.managed=yes, got {prop_vals['ro.boot.veritymode.managed']!r}")
+    if len(prop_vals["ro.boot.vbmeta.digest"]) not in (64, 128):
+        failures.append(f"Expected 64/128-hex vbmeta.digest, got {prop_vals['ro.boot.vbmeta.digest']!r}")
     if prop_vals["ro.boot.flash.locked"] != "1":
         failures.append(f"Expected flash.locked=1, got {prop_vals['ro.boot.flash.locked']!r}")
 
@@ -484,9 +507,22 @@ def verify_adb(serial: Optional[str], stock_info: Optional[dict[str, Any]]) -> b
         m_src = re.search(r"PkSrc=(\S+)", joined)
         m_pk = re.search(r"PkSha256=([0-9a-f]{64})", joined)
         m_rot = re.search(r"RotSha256=([0-9a-f]{64})", joined)
+        m_vbh_src = re.search(r"VbhSource=(\S+)", joined)
+        m_vbh = re.search(r"VbhSha256=([0-9a-f]{64})", joined)
 
         if not m_src or not (m_src.group(1).startswith("vbmeta_system") or m_src.group(1).startswith("vbmeta")):
             failures.append(f"Unexpected PkSrc in {fblog_name}: {m_src.group(1) if m_src else 'missing'}")
+        if not m_vbh_src or not (
+            m_vbh_src.group(1).startswith("avb2-")
+            or m_vbh_src.group(1).startswith("stock-avb-chain-")
+        ):
+            failures.append(f"Unexpected VbhSource in {fblog_name}: {m_vbh_src.group(1) if m_vbh_src else 'missing'}")
+        if not m_vbh:
+            failures.append(f"Missing VbhSha256 in {fblog_name}")
+        elif prop_vals["ro.boot.vbmeta.hash_alg"] == "sha256" and prop_vals["ro.boot.vbmeta.digest"] != m_vbh.group(1):
+            failures.append(
+                f"ro.boot.vbmeta.digest ({prop_vals['ro.boot.vbmeta.digest']}) != KeyMint VbhSha256 ({m_vbh.group(1)})"
+            )
         if "KeyMasterSetRotAndBootState -> Success" not in joined:
             failures.append("KeyMasterSetRotAndBootState did not report Success")
         if "SetVerifiedBootHash+SPU -> Success" not in joined:

@@ -841,6 +841,37 @@ int pabld_cmd_status(void)
                hint.dismissed_ver_code, active ? "YES" : "NO");
     }
 
+    {
+        char live_digest[160] = {0}, live_size[32] = {0}, live_verity[32] = {0};
+        pabld_read_android_prop_or_fallback("ro.boot.vbmeta.digest", live_digest, sizeof(live_digest));
+        pabld_read_android_prop_or_fallback("ro.boot.vbmeta.size", live_size, sizeof(live_size));
+        pabld_read_android_prop_or_fallback("ro.boot.veritymode", live_verity, sizeof(live_verity));
+        PABL_NO_AVB_VBH_STORE vstore;
+        int vst = PABL_NO_AVB_VBH_STATE_EMPTY;
+        char verr[128] = {0};
+        if (pabld_read_misc_vbh_store_path(NULL, &vstore, &vst, verr, sizeof(verr)) == 0 &&
+            vst == PABL_NO_AVB_VBH_STATE_VALID && slot >= 0 && slot <= 1 &&
+            (vstore.Slots[slot].Flags & PABL_NO_AVB_VBH_FLAG_VALID) != 0U) {
+            char vhex[129];
+            if ((vstore.Slots[slot].Flags & PABL_NO_AVB_VBH_FLAG_SHA512) != 0U) {
+                pabl_sha512_hex(vstore.Slots[slot].CmdlineDigest, vhex);
+            } else {
+                pabl_sha256_hex(vstore.Slots[slot].CmdlineDigest, vhex);
+            }
+            int match = (live_digest[0] != '\0' && strcasecmp(live_digest, vhex) == 0);
+            printf("AVB2 VBHash (misc): VALID (slot%s slices=%u size=%u alg=%s live_match=%s verity=%s)\n",
+                   pabld_slot_suffix(slot), vstore.Slots[slot].SliceCount, vstore.Slots[slot].VbhSize,
+                   PablNoAvbAlgHashName(vstore.Slots[slot].AlgorithmType),
+                   match ? "YES" : (live_digest[0] ? "MISMATCH" : "N/A"),
+                   live_verity[0] ? live_verity : "unset");
+        } else {
+            printf("AVB2 VBHash (misc): %s (live_size=%s verity=%s)\n",
+                   (vst == PABL_NO_AVB_VBH_STATE_CORRUPT) ? "CORRUPT" : "NOT_SYNCED",
+                   live_size[0] ? live_size : "unset",
+                   live_verity[0] ? live_verity : "unset");
+        }
+    }
+
     if (!cfg->ksud_patch_ota) {
         printf("KernelSU OTA Patch: DISABLED\n");
     } else {

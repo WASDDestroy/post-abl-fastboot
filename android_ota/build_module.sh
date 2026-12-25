@@ -122,19 +122,31 @@ echo "[2/5] Building libpabl_ue_hook.so (AArch64)..."
     -lbinder_ndk -ldl -llog \
     -o "$STAGE_DIR/lib64/libpabl_ue_hook.so"
 
+PABLD_SRCS=(
+    "$SCRIPT_DIR/src/pabld.c"
+    "$SCRIPT_DIR/src/pabld_util.c"
+    "$SCRIPT_DIR/src/pabld_config.c"
+    "$SCRIPT_DIR/src/pabld_baseline.c"
+    "$SCRIPT_DIR/src/pabld_misc_ops.c"
+    "$SCRIPT_DIR/src/pabld_ota.c"
+    "$SCRIPT_DIR/src/pabld_daemon.c"
+    "$SCRIPT_DIR/src/pabld_status_cli.c"
+    "$SCRIPT_DIR/src/pabld_plugin_cli.c"
+    "$SCRIPT_DIR/src/plugin_mgr.c"
+    "$SCRIPT_DIR/src/plugin_zip.c"
+    "$SCRIPT_DIR/src/event_bus.c"
+    "$SCRIPT_DIR/src/http_fetch.c"
+    "$SCRIPT_DIR/src/trailing_boot_host.c"
+    "$SCRIPT_DIR/src/misc_hint.c"
+    "$SCRIPT_DIR/src/crypto_util.c"
+    "$SCRIPT_DIR/src/lun4_gpt.c"
+    "$SCRIPT_DIR/src/noavb_vbh_capture.c"
+    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c"
+)
+
 echo "[3/5] Building pabld (AArch64)..."
 "$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -DPABL_HOST_BUILD=1 -pthread \
-    "$SCRIPT_DIR/src/pabld.c" \
-    "$SCRIPT_DIR/src/plugin_mgr.c" \
-    "$SCRIPT_DIR/src/plugin_zip.c" \
-    "$SCRIPT_DIR/src/event_bus.c" \
-    "$SCRIPT_DIR/src/http_fetch.c" \
-    "$SCRIPT_DIR/src/trailing_boot_host.c" \
-    "$SCRIPT_DIR/src/misc_hint.c" \
-    "$SCRIPT_DIR/src/crypto_util.c" \
-    "$SCRIPT_DIR/src/lun4_gpt.c" \
-    "$SCRIPT_DIR/src/noavb_vbh_capture.c" \
-    "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
+    "${PABLD_SRCS[@]}" \
     -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     -ldl -lz \
     -o "$STAGE_DIR/bin/pabld"
@@ -168,8 +180,47 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     -o "$BUILD_DIR/test_noavb_vbh_capture"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/test_pabld_util.c" \
+    "$SCRIPT_DIR/src/pabld_util.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    -o "$BUILD_DIR/test_pabld_util"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/test_pabld_config.c" \
+    "$SCRIPT_DIR/src/pabld_config.c" \
+    "$SCRIPT_DIR/src/pabld_util.c" \
+    "$SCRIPT_DIR/src/plugin_mgr.c" \
+    "$SCRIPT_DIR/src/event_bus.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    -pthread \
+    -o "$BUILD_DIR/test_pabld_config"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/test_pabld_baseline.c" \
+    "$SCRIPT_DIR/src/pabld_baseline.c" \
+    "$SCRIPT_DIR/src/pabld_misc_ops.c" \
+    "$SCRIPT_DIR/src/pabld_config.c" \
+    "$SCRIPT_DIR/src/pabld_util.c" \
+    "$SCRIPT_DIR/src/plugin_mgr.c" \
+    "$SCRIPT_DIR/src/event_bus.c" \
+    "$SCRIPT_DIR/src/http_fetch.c" \
+    "$SCRIPT_DIR/src/misc_hint.c" \
+    "$SCRIPT_DIR/src/trailing_boot_host.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    -pthread -ldl -lz \
+    -o "$BUILD_DIR/test_pabld_baseline"
 clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
-    "$SCRIPT_DIR/src/pabld.c" \
+    -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
+    "$SCRIPT_DIR/src/test_pabld_daemon_ota.c" \
+    "$SCRIPT_DIR/src/pabld_daemon.c" \
+    "$SCRIPT_DIR/src/pabld_ota.c" \
+    "$SCRIPT_DIR/src/pabld_plugin_cli.c" \
+    "$SCRIPT_DIR/src/pabld_misc_ops.c" \
+    "$SCRIPT_DIR/src/pabld_baseline.c" \
+    "$SCRIPT_DIR/src/pabld_config.c" \
+    "$SCRIPT_DIR/src/pabld_util.c" \
     "$SCRIPT_DIR/src/plugin_mgr.c" \
     "$SCRIPT_DIR/src/plugin_zip.c" \
     "$SCRIPT_DIR/src/event_bus.c" \
@@ -180,6 +231,28 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
     "$SCRIPT_DIR/src/noavb_vbh_capture.c" \
     "$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbhRecord.c" \
+    -pthread -ldl -lz \
+    -o "$BUILD_DIR/test_pabld_daemon_ota"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/test_pabld_misc_cli.c" \
+    "$SCRIPT_DIR/src/pabld_status_cli.c" \
+    "$SCRIPT_DIR/src/pabld_plugin_cli.c" \
+    "$SCRIPT_DIR/src/pabld_misc_ops.c" \
+    "$SCRIPT_DIR/src/pabld_baseline.c" \
+    "$SCRIPT_DIR/src/pabld_config.c" \
+    "$SCRIPT_DIR/src/pabld_util.c" \
+    "$SCRIPT_DIR/src/plugin_mgr.c" \
+    "$SCRIPT_DIR/src/plugin_zip.c" \
+    "$SCRIPT_DIR/src/event_bus.c" \
+    "$SCRIPT_DIR/src/http_fetch.c" \
+    "$SCRIPT_DIR/src/trailing_boot_host.c" \
+    "$SCRIPT_DIR/src/misc_hint.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    -pthread -ldl -lz \
+    -o "$BUILD_DIR/test_pabld_misc_cli"
+clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
+    "${PABLD_SRCS[@]}" \
     -I"$REPO_ROOT/src_overlay/Platforms/QcomModulePkg/Include" \
     -pthread -ldl -lz \
     -o "$BUILD_DIR/pabld_host"
@@ -187,6 +260,11 @@ clang -O2 -Wall -Wextra -Werror -DPABL_HOST_BUILD=1 -I"$SCRIPT_DIR/src" \
 "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_lun4_gpt"
 "$BUILD_DIR/test_noavb_vbh_capture"
+"$BUILD_DIR/test_pabld_util"
+"$BUILD_DIR/test_pabld_config"
+"$BUILD_DIR/test_pabld_baseline"
+"$BUILD_DIR/test_pabld_daemon_ota"
+"$BUILD_DIR/test_pabld_misc_cli"
 python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" "$STAGE_DIR" "$SCRIPT_DIR" <<'PY'
 import base64
 import glob

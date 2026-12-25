@@ -154,7 +154,7 @@ KernelSU OTA Bridge 模块 WebUI 位于 `android_ota/module_template/webroot/`�
 - `android_ota/module_template/webroot/i18n.js`：前端国际化加载器（解析顺序：`?lang=` -> `localStorage` -> `navigator.languages` -> 默认 `en`）。
 - `android_ota/module_template/webroot/locales/en.js` 与 `zh-CN.js`：拆分的双语语言包（通过 `window.PablI18n.register(code, { ... })` 注册）。
 - `android_ota/module_template/webroot/logo.svg`：页面图标。
-- 配套后端 CLI：`android_ota/src/pabld.c`（WebUI 经 `ksu.exec()` 调用 `/data/adb/modules/pabl_ota_bridge/bin/pabld` 子命令，如 `webui-init --json`、`list-dir --json`、`config-get`/`config-set`、`stage-b64`、`flash-pabl`、`init-baseline`、`reboot-pabl`、`restore-init-boot`、`update-hint-*`、`status`）。
+- 配套后端 CLI：`android_ota/src/pabld.c` 及拆分功能模块 `pabld_{util,config,baseline,misc_ops,ota,daemon,status_cli,plugin_cli}.c`（联合编译为单一 `/data/adb/modules/pabl_ota_bridge/bin/pabld` 二进制；WebUI 经 `ksu.exec()` 调用其子命令，如 `webui-init --json`、`list-dir --json`、`config-get`/`config-set`、`stage-b64`、`flash-pabl`、`init-baseline`、`reboot-pabl`、`restore-init-boot`、`update-hint-*`、`status`）。
 
 ### 3.2 必须遵守的工程与安全约束
 
@@ -171,7 +171,7 @@ KernelSU OTA Bridge 模块 WebUI 位于 `android_ota/module_template/webroot/`�
 
 ### 3.3 修改、验证与交付步骤
 
-1. 编辑 `android_ota/module_template/webroot/` 下对应文件，并同步更新 `locales/en.js` 与 `locales/zh-CN.js`；若新增或变更 `pabld` 子命令/JSON 字段，同步修改 `android_ota/src/pabld.c` 并在 [android_ota/build_module.sh](android_ota/build_module.sh) 的内嵌 Python 回归测试中补充断言。
+1. 编辑 `android_ota/module_template/webroot/` 下对应文件，并同步更新 `locales/en.js` 与 `locales/zh-CN.js`；若新增或变更 `pabld` 子命令/JSON 字段，同步修改 `android_ota/src/pabld*.c` 对应职责模块并在 `android_ota/src/test_pabld_*.c` 与 [android_ota/build_module.sh](android_ota/build_module.sh) 的内嵌 Python 回归测试中补充断言。
 2. 确认所有改动文件保持纯 LF（`\n`）换行。
 3. 在 WSL2 中运行模块构建脚本完成编译、宿主单测、WebUI i18n/防回流断言与 ZIP 校验打包：
 

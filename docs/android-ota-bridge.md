@@ -27,7 +27,7 @@
 
 本方案以独立 KernelSU 模块运行（无需 `hybrid_mount` 等任何 MetaMount 元模块，模块安装包不包含 `system/` 目录），源码位于仓库 `android_ota/` 目录，由三个原生 AArch64 组件组成：
 
-- `pabld`（根权限后台守护进程、事件总线与 CLI 工具，监听 `/dev/pabl_ota/pabld.sock`）
+- `pabld`（根权限后台守护进程、事件总线与 CLI 工具，监听 `/dev/pabl_ota/pabld.sock`；源码在 `android_ota/src/` 下按职责拆分为 `pabld.c` 命令入口与 `pabld_util`、`pabld_config`、`pabld_baseline`、`pabld_misc_ops`、`pabld_ota`、`pabld_daemon`、`pabld_status_cli`、`pabld_plugin_cli` 等独立功能模块，最终链接为单一 `pabld` 二进制，并配套 `test_pabld_*.c` 宿主机单元测试）
 - `pabl_ue_shim`（暂存于 `/dev/pabl_ota/pabl_ue_shim` 的轻量入口包装器）
 - `libpabl_ue_hook.so`（暂存于 `/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so`、仅在 `update_engine` 私有命名空间内通过只读 OverlayFS 暴露并经 `LD_PRELOAD` 注入的 `IBootControl::setSlotAsUnbootable` 与 `IBootControl::setActiveBootSlot` 拦截钩子）
 - 内置及用户事件插件（`$MODDIR/plugins/` 与 `/data/adb/pabl_ota/plugins/`，短生命周期按事件拉起，详见 [OTA Bridge 事件总线与插件架构规范](ota-plugin-architecture.md)）

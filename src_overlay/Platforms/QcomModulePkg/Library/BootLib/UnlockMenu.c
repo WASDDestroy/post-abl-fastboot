@@ -788,6 +788,7 @@ STATIC MENU_MSG_INFO mLicenseTermsMsgInfo[LICENSE_TERMS_LINE_COUNT];
 STATIC UINT64        mLicenseTermsStartMs = 0ULL;
 STATIC UINT32        mLicenseTermsLastRemSec = 0xFFFFFFFFU;
 STATIC BOOLEAN       mLicenseTermsFromFastboot = FALSE;
+STATIC BOOLEAN       mLicenseTermsPersistFailed = FALSE;
 
 STATIC UINT32
 ComputeLicenseTermsRemainingSec (VOID)
@@ -865,8 +866,13 @@ RenderLicenseTermsScreen (IN OUT OPTION_MENU_INFO *OptionMenuInfo,
   SetMenuLineFromId (&mLicenseTermsMsgInfo[2], STR_TERMS_P1);
   SetMenuLineFromId (&mLicenseTermsMsgInfo[3], STR_TERMS_P2);
 
-  SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_HINT);
-  mLicenseTermsMsgInfo[4].FgColor = BGR_WHITE;
+  if (mLicenseTermsPersistFailed) {
+    SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_SAVE_FAILED);
+    mLicenseTermsMsgInfo[4].FgColor = BGR_RED;
+  } else {
+    SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_HINT);
+    mLicenseTermsMsgInfo[4].FgColor = BGR_WHITE;
+  }
 
   SetMenuLineFromId (&mLicenseTermsMsgInfo[6], STR_TERMS_OPT_DECLINE);
   mLicenseTermsMsgInfo[6].FgColor = BGR_WHITE;
@@ -911,6 +917,7 @@ DisplayLicenseTermsMenu (IN BOOLEAN FromFastbootMenu)
   mLicenseTermsFromFastboot = FromFastbootMenu;
   mLicenseTermsStartMs = GetTimerCountms ();
   mLicenseTermsLastRemSec = 0xFFFFFFFFU;
+  mLicenseTermsPersistFailed = FALSE;
 
   OptionMenuInfo = &gMenuInfo;
   if (FromFastbootMenu) {
@@ -947,6 +954,24 @@ RefreshLicenseTermsLanguage (IN OPTION_MENU_INFO *OptionMenuInfo)
   SavedIndex = OptionMenuInfo->Info.OptionIndex;
   DrawMenuInit ();
   return RenderLicenseTermsScreen (OptionMenuInfo, SavedIndex);
+}
+
+VOID
+ShowLicenseTermsPersistError (IN OPTION_MENU_INFO *OptionMenuInfo)
+{
+  UINT32 SavedIndex = LICENSE_TERMS_OPTION_NUM;
+
+  if (!IsEnableDisplayMenuFlagSupported ()) {
+    return;
+  }
+
+  if (OptionMenuInfo == NULL) {
+    OptionMenuInfo = &gMenuInfo;
+  }
+  SavedIndex = OptionMenuInfo->Info.OptionIndex;
+  mLicenseTermsPersistFailed = TRUE;
+  DrawMenuInit ();
+  RenderLicenseTermsScreen (OptionMenuInfo, SavedIndex);
 }
 
 VOID

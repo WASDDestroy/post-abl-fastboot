@@ -1,0 +1,236 @@
+{
+  "soc": "sm8750",
+  "silicon": "Sm8750",
+  "device": "xiaomi-warsaw",
+  "product_tag": "WARSAW",
+  "aliases": [
+    "warsaw",
+    "M332BF",
+    "Redmi K90 Ultra",
+    "xiaomi-warsaw"
+  ],
+  "package": "PakalaPkg",
+  "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
+  "fd_filename": "SM8750_EFI.fd",
+  "silicon_seed_from": "Silicon/QC/Sm8850/QcomPkg",
+  "extra_submodules": [],
+  "bootshim": {
+    "mode": "default",
+    "uefi_base": "0xFF300000",
+    "uefi_size": "0x00400000",
+    "custom_src": null
+  },
+  "bootimg": {
+    "header_version": 4,
+    "pagesize": 4096,
+    "os_version": "13.0.0",
+    "os_patch_level": "2023-04-01",
+    "payload_mode": "postbuild_bootpayload",
+    "append_dtb": null,
+    "output_image_name": "uefi_warsaw_nosb_v4.img",
+    "intermediate_fd_name": "SM8750_EFI_WARSAW_NOSB.fd",
+    "intermediate_dtb": {
+      "src": "Platforms/PakalaPkg/Device/xiaomi-warsaw/DeviceTreeBlob/Android/android-warsaw.dtb",
+      "dst": "warsaw_sm8750.dtb"
+    }
+  },
+  "oem_profile": {
+    "library": "xiaomi",
+    "has_oemowninfo": false,
+    "has_rpmb_region": false,
+    "has_boardid_dxe": false,
+    "has_bl_unlock_sn": false,
+    "wifi_only_no_imei": false,
+    "has_xiaomi_miproduct_noavb_patch": true,
+    "supports_no_avb": true,
+    "fastboot_hotkey": "vol_up_down",
+    "boot_hw_wdog_guard": true
+  },
+  "verify": {
+    "expected_resolution": [
+      1280,
+      2772
+    ],
+    "smbios_tokens": [
+      "Xiaomi",
+      "Redmi K90 Ultra",
+      "warsaw"
+    ],
+    "abl_product": "warsaw",
+    "banner_model": "Redmi K90 Ultra",
+    "local_extracted_dir": null,
+    "omitted_dxe_guids": [
+      "7942a7eb-b7d5-4e2e-b908-831e4de55b58"
+    ],
+    "required_dxe_guids": {
+      "EXFG": "0a6063f5-8fea-4c48-9143-911c2a8e7eb6"
+    },
+    "required_raw_files": [
+      "Panel_P12X_42_02_0a_dsc_cmd.xml",
+      "Panel_P11_42_0d_0a_p10_dsc_cmd.xml"
+    ],
+    "apriori_order": [
+      [
+        "I2CDxe",
+        "04de8591-d2b3-4077-bbbe-b12070094eb6"
+      ],
+      [
+        "EXFG",
+        "0a6063f5-8fea-4c48-9143-911c2a8e7eb6"
+      ],
+      [
+        "SPMIDxe",
+        "2a7b4bef-80cd-49e1-b473-374ba4d673fc"
+      ],
+      [
+        "PmicDxe",
+        "5776232e-082d-4b75-9a0e-fe1d13f7a5d9"
+      ],
+      [
+        "UsbPwrCtrlDxe",
+        "11faed4c-b21f-4d88-8e48-c4c28a1e50df"
+      ],
+      [
+        "QcomChargerDxeLA",
+        "4bce7f36-428e-4393-99e3-7e0844404dba"
+      ],
+      [
+        "ChargerExDxe",
+        "2e3042f3-2bb9-463f-8866-56d75b7c4ab0"
+      ],
+      [
+        "UsbfnDwc3Dxe",
+        "94f8a6a7-dc34-4101-88c1-99179cceae83"
+      ]
+    ],
+    "dxe_binary_patches": {
+      "SPMIDxe": [
+        [
+          "0x0157C",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x02DC0",
+          "00008052c0035fd6"
+        ]
+      ],
+      "QcomWDogDxe": [
+        [
+          "0x02450",
+          "00008052c0035fd6"
+        ]
+      ],
+      "ClockDxe": [
+        [
+          "0x040E4",
+          "13000014"
+        ]
+      ],
+      "UFSDxe": [
+        [
+          "0x0AFA8",
+          "210080d2fe050094"
+        ],
+        [
+          "0x12050",
+          "e00313aa0100805254fcff9703000014"
+        ],
+        [
+          "0x1BCCC",
+          "00008052c0035fd6"
+        ]
+      ],
+      "UsbConfigDxe": [
+        [
+          "0x03FE4",
+          "6e000014"
+        ],
+        [
+          "0x04BF8",
+          "09000014"
+        ]
+      ],
+      "EXFG": [
+        [
+          "0x01828",
+          "0b000014"
+        ]
+      ],
+      "PmicDxe": [
+        [
+          "0x15DB8",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x1F9A4",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x1735C",
+          "410500b4fd7bbea9f35301a9fd030091f30301aa1f2003d5b4e31410880240f9a80100b5280100b0085546f9680300b41f2003d5c0f60e10e1031faae20314aa08a140f900013fd6800200b5880240f9480200b4090d40f9e00313aa20013fd6800100b4880240f9090540f9e0031f2a20013fd6880240f9090d40f9e00313aa20013fd61f0000f1e0079f1a04000014e0031f2a0200001420008052f35341a9fd7bc2a8c0035fd640008052c0035fd6"
+        ]
+      ],
+      "QcomChargerDxeLA": [
+        [
+          "0x0E218",
+          "e0031faa"
+        ],
+        [
+          "0x0E220",
+          "22038052"
+        ]
+      ]
+    },
+    "memory_map_checks": [
+      {
+        "name": "Global SYNC",
+        "addr": "0x82600000",
+        "length": "0x00100000"
+      },
+      {
+        "name": "FD Reserved I",
+        "addr": "0xA7000000",
+        "length": "0x00400000"
+      },
+      {
+        "name": "DBI Dump",
+        "addr": "0xB81C0000",
+        "length": "0x05770000"
+      },
+      {
+        "name": "DXE Heap",
+        "addr": "0xBD930000",
+        "length": "0x174D0000"
+      },
+      {
+        "name": "HWFence Shmem",
+        "addr": "0xD4E00000",
+        "length": "0x00300000"
+      },
+      {
+        "name": "Kernel Log",
+        "addr": "0xF3000000",
+        "length": "0x00200000"
+      },
+      {
+        "name": "Display Reserved",
+        "addr": "0xFC800000",
+        "length": "0x02B00000"
+      },
+      {
+        "name": "UEFI FD",
+        "addr": "0xFF300000",
+        "length": "0x00400000"
+      }
+    ],
+    "sec_finder_token": "PakalaSecFinder",
+    "dload_cookie_addr": "0x01FD9000",
+    "check_bds_linuxloader_only": true,
+    "check_sec_finder_unit": false,
+    "check_gpt4_templates": false
+  },
+  "release": {
+    "include_gpt_tool": false,
+    "generate_update_json": true
+  }
+}

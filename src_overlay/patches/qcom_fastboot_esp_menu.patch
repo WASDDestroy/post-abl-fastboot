@@ -87,7 +87,7 @@
  BOOLEAN IsABRetryCountUpdateRequired (VOID)
  {
   BOOLEAN BatteryStatus;
-@@ -248,28 +211,260 @@
+@@ -248,28 +211,316 @@
  
   **/
  
@@ -325,6 +325,62 @@
 +  }
 +}
 +
++//
++// Stock Xiaomi ABL 302 runs a CN/GL firmware consistency check, but the check
++// is not unconditional. On CN hardware (warsaw currently has no overseas
++// variant), with the bootloader locked and NO_AVB active, the global odm
++// fingerprint buffer can remain empty and ABL misclassifies that state as
++// cross-region firmware mixing. ABL then writes a "boot-recovery" BCB whose
++// recovery command carries "--show_version_mismatch" to misc and resets,
++// trapping the device in a recovery loop that ends on the HyperOS
++// version-mismatch screen. An unlocked bootloader does not trigger this path.
++// Recognise that marker, clear the bootloader message and continue as a normal
++// Android boot; this cleanup is required for the CN + locked BL + NO_AVB
++// configuration.
++//
++STATIC
++BOOLEAN
++ClearXiaomiVersionMismatchBcb (VOID)
++{
++  EFI_STATUS Status;
++  EFI_GUID Ptype = gEfiMiscPartitionGuid;
++  struct RecoveryMessage *Msg = NULL;
++  VOID *PartitionData = NULL;
++  UINT32 PageSize;
++
++  if (CheckRootDeviceType () == NAND) {
++    return FALSE;
++  }
++
++  GetPageSize (&PageSize);
++  Status = ReadFromPartition (&Ptype, (VOID **)&PartitionData, (PageSize * 2));
++  if (EFI_ERROR (Status) || PartitionData == NULL) {
++    DEBUG ((EFI_D_ERROR,
++            "LinuxLoader: read misc for version-mismatch BCB failed: %r\n",
++            Status));
++    return FALSE;
++  }
++
++  Msg = (struct RecoveryMessage *)PartitionData;
++  Msg->Command[sizeof (Msg->Command) - 1] = '\0';
++  Msg->Recovery[sizeof (Msg->Recovery) - 1] = '\0';
++
++  if (AsciiStrnCmp (Msg->Command, RECOVERY_BOOT_RECOVERY,
++                    AsciiStrLen (RECOVERY_BOOT_RECOVERY)) != 0 ||
++      AsciiStrStr (Msg->Recovery, "--show_version_mismatch") == NULL) {
++    FreePool (PartitionData);
++    return FALSE;
++  }
++
++  Msg->Command[0] = '\0';
++  Msg->Recovery[0] = '\0';
++  Status = WriteToPartition (&Ptype, Msg, sizeof (*Msg));
++  DEBUG ((EFI_D_WARN,
++          "LinuxLoader: cleared stock ABL version-mismatch BCB: %r\n", Status));
++  FreePool (PartitionData);
++  return TRUE;
++}
++
  EFI_STATUS EFIAPI  __attribute__ ( (no_sanitize ("safe-stack")))
  LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
  {
@@ -361,7 +417,7 @@
  
    BootStatsSetInitTimeStamp ();
  
-@@ -278,66 +473,100 @@
+@@ -278,66 +529,100 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
              Status));
@@ -405,10 +461,10 @@
    }
 +  DisplayBootExecutingOverlay ();
 +  TBan = GetTimerCountms ();
-+
-+  CaptureStockAblHandoff ();
  
 -  // Initialize verified boot & Read Device Info
++  CaptureStockAblHandoff ();
++
 +  // Initialize verified boot & Read Device Info (non-fatal)
    Status = DeviceInfoInit ();
 +  TDev = GetTimerCountms ();
@@ -464,13 +520,6 @@
 +            OneShotAction));
 +    Status = GetKeyPress (&KeyPressed);
 +    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
-+      BootIntoFastboot = TRUE;
-+    } else {
-+      BootIntoFastboot = FALSE;
-+    }
-+  } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
-+    Status = GetKeyPress (&KeyPressed);
-+    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
        BootIntoFastboot = TRUE;
 -    if (KeyPressed == SCAN_UP)
 -      BootIntoRecovery = TRUE;
@@ -479,6 +528,13 @@
 -  } else if (Status == EFI_DEVICE_ERROR) {
 -    DEBUG ((EFI_D_ERROR, "Error reading key status: %r\n", Status));
 -    goto stack_guard_update_default;
++    } else {
++      BootIntoFastboot = FALSE;
++    }
++  } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
++    Status = GetKeyPress (&KeyPressed);
++    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
++      BootIntoFastboot = TRUE;
 +    } else {
 +      BootIntoFastboot = FALSE;
 +    }
@@ -499,7 +555,7 @@
    }
  
    switch (BootReason) {
-@@ -346,34 +575,38 @@
+@@ -346,34 +631,38 @@
      break;
    case RECOVERY_MODE:
      BootIntoRecovery = TRUE;
@@ -548,7 +604,7 @@
      }
      break;
    case SILENT_MODE:
-@@ -391,7 +624,7 @@
+@@ -391,7 +680,7 @@
    default:
      if (BootReason != NORMAL_MODE) {
        DEBUG ((EFI_D_ERROR,
@@ -557,7 +613,7 @@
               BootReason));
      }
      break;
-@@ -401,84 +634,144 @@
+@@ -401,84 +690,157 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -572,18 +628,47 @@
 -      if (Status != EFI_SUCCESS) {
 -        DEBUG ((EFI_D_ERROR, "SetFDRFlag failed: %r\n", Status));
 -      }
--    }
--  }
--
++  /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
++  Status = BoardInit ();
++  TBrd = GetTimerCountms ();
++  if (Status != EFI_SUCCESS) {
++    DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
++  }
++
++  CaptureStockAblHandoff ();
++
++  if (!BootIntoRecovery && IsStockAblRecoveryHandoff ()) {
++    DEBUG ((EFI_D_WARN,
++            "LinuxLoader: detected Recovery boot from StockABL handoff\n"));
++    BootIntoRecovery = TRUE;
++  }
++
++  if (BootIntoRecovery && ClearXiaomiVersionMismatchBcb ()) {
++    DEBUG ((EFI_D_WARN,
++            "LinuxLoader: ignoring StockABL version-mismatch recovery\n"));
++    BootIntoRecovery = FALSE;
++    // RECOVERY_MODE cleared BootIntoFastboot in the switch above. Restore the
++    // normal Fastboot target so the license-accept path does not arm the
++    // watchdog as if this boot were heading to Android.
++    if (OneShotAction == POST_ABL_ONESHOT_NONE &&
++        GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_FASTBOOT) {
++      BootIntoFastboot = TRUE;
+     }
+   }
+ 
 -flashless_boot:
 -  /* Populate board data required for fastboot, dtb selection and cmd line */
-+  /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
-   Status = BoardInit ();
-+  TBrd = GetTimerCountms ();
-   if (Status != EFI_SUCCESS) {
+-  Status = BoardInit ();
+-  if (Status != EFI_SUCCESS) {
 -    DEBUG ((EFI_D_ERROR, "Error finding board information: %r\n", Status));
 -    return Status;
-+    DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
++  if (BootIntoRecovery && (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU)) {
++    if (KeyPressed == SCAN_NULL) {
++      GetKeyPress (&KeyPressed);
++    }
++    if (KeyPressed != FastbootHotkey) {
++      BootIntoFastboot = FALSE;
++    }
    }
  
 -  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
@@ -615,24 +700,6 @@
 -    if (Status != EFI_SUCCESS) {
 -      DEBUG ((EFI_D_ERROR, "LoadImageAndAuth failed: %r\n", Status));
 -      goto fastboot;
-+  CaptureStockAblHandoff ();
-+
-+  if (!BootIntoRecovery && IsStockAblRecoveryHandoff ()) {
-+    DEBUG ((EFI_D_WARN,
-+            "LinuxLoader: detected Recovery boot from StockABL handoff\n"));
-+    BootIntoRecovery = TRUE;
-+  }
-+
-+  if (BootIntoRecovery && (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU)) {
-+    if (KeyPressed == SCAN_NULL) {
-+      GetKeyPress (&KeyPressed);
-+    }
-+    if (KeyPressed != FastbootHotkey) {
-+      BootIntoFastboot = FALSE;
-     }
-+  }
- 
--    BootLinux (&Info);
 +  DEBUG ((EFI_D_WARN, "KeyPress:%u, FastbootHotkey:%u, BootReason:%u, SilentBoot:%u\n",
 +          KeyPressed, FastbootHotkey, BootReason, SilentBootMode));
 +  DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
@@ -662,18 +729,10 @@
 +      BootIntoFastboot = TRUE;
 +    } else if (IsLicenseTermsAccepted () && !BootIntoFastboot && IsBootHwWdogEnabled ()) {
 +      PablGhWdogArm (FixedPcdGet32 (PcdBootHwWdogTimeoutMs), NULL, NULL);
-+    }
-   }
+     }
++  }
  
--fastboot:
--#ifdef AUTO_VIRT_ABL
--  DEBUG ((EFI_D_INFO, "Rebooting the device.\n"));
--  RebootDevice (NORMAL_MODE);
--#endif
--  if (FlashlessBoot) {
--    DEBUG ((EFI_D_ERROR, "No fastboot support for flashless chipsets,"
--                               " Infinte loop\n"));
--    while (1);
+-    BootLinux (&Info);
 +  if (!BootIntoFastboot) {
 +    if (OneShotAction == POST_ABL_ONESHOT_ESP) {
 +      Status = BootFromEsp (ImageHandle);
@@ -702,13 +761,22 @@
 +              Status));
 +    }
    }
+ 
+ fastboot:
+-#ifdef AUTO_VIRT_ABL
+-  DEBUG ((EFI_D_INFO, "Rebooting the device.\n"));
+-  RebootDevice (NORMAL_MODE);
+-#endif
+-  if (FlashlessBoot) {
+-    DEBUG ((EFI_D_ERROR, "No fastboot support for flashless chipsets,"
+-                               " Infinte loop\n"));
+-    while (1);
+-  }
 -  DEBUG ((EFI_D_INFO, "Launching fastboot\n"));
 -  Status = FastbootInitialize ();
 -  if (EFI_ERROR (Status)) {
 -    DEBUG ((EFI_D_ERROR, "Failed to Launch Fastboot App: %d\n", Status));
 -    goto stack_guard_update_default;
-+
-+fastboot:
 +  {
 +    BOOLEAN FastbootLogFlushed = FALSE;
 +    while (TRUE) {
@@ -1737,7 +1805,7 @@
 +#endif /* __PABL_I18N_H__ */
 --- a/QcomModulePkg/Include/Library/PablI18nIds.h
 +++ b/QcomModulePkg/Include/Library/PablI18nIds.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,178 @@
 +/* Auto-generated by scripts/gen_pabl_i18n.py - DO NOT EDIT BY HAND */
 +#ifndef __PABL_I18N_IDS_H__
 +#define __PABL_I18N_IDS_H__
@@ -1903,6 +1971,7 @@
 +  STR_TERMS_P1,
 +  STR_TERMS_P2,
 +  STR_TERMS_HINT,
++  STR_TERMS_SAVE_FAILED,
 +  STR_TERMS_OPT_DECLINE,
 +  STR_TERMS_OPT_ACCEPT_WAIT_FMT,
 +  STR_TERMS_OPT_ACCEPT,
@@ -2377,7 +2446,7 @@
  typedef struct {
    INTN UnlockType;
    BOOLEAN UnlockValue;
-@@ -38,4 +40,25 @@
+@@ -38,4 +40,27 @@
  ResetDeviceUnlockStatus (INTN Type);
  EFI_STATUS
  DisplayUnlockMenu (INTN Type, BOOLEAN Value);
@@ -2396,6 +2465,8 @@
 +DisplayLicenseTermsMenu (IN BOOLEAN FromFastbootMenu);
 +EFI_STATUS
 +RefreshLicenseTermsLanguage (IN OPTION_MENU_INFO *OptionMenuInfo);
++VOID
++ShowLicenseTermsPersistError (IN OPTION_MENU_INFO *OptionMenuInfo);
 +VOID
 +UpdateLicenseTermsCountdown (IN OPTION_MENU_INFO *OptionMenuInfo);
 +BOOLEAN
@@ -10808,7 +10879,7 @@
  #include <Library/Recovery.h>
  #include <Library/ShutdownServices.h>
  #include <Library/UefiBootServicesTableLib.h>
-@@ -79,12 +89,1291 @@
+@@ -79,12 +89,1438 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -10841,6 +10912,7 @@
 +#define POST_ABL_MISC_OFFSET   0x1000U
 +#define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
 +#define POST_ABL_MISC_VERSION  1U
++#define POST_ABL_MISC_WRITE_ATTEMPTS 3U
 +
 +typedef struct {
 +  UINT32 Magic;
@@ -10861,6 +10933,19 @@
 +STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
 +STATIC_ASSERT (sizeof (PABL_UPDATE_HINT) == 128, "PABL_UPDATE_HINT size mismatch");
 +STATIC_ASSERT (OFFSET_OF (PABL_UPDATE_HINT, Crc32) == 124, "PABL_UPDATE_HINT Crc32 offset mismatch");
++
++STATIC EFI_STATUS
++WritePostAblMiscCfg (
++  IN UINT8   PrimaryBootTarget,
++  IN UINT8   OneShotAction,
++  IN BOOLEAN ScreenLogDisplay,
++  IN BOOLEAN RecordEarlyKlog,
++  IN UINT8   UiLanguage,
++  IN UINT8   BootWdogMode,
++  IN BOOLEAN Avb2Passthrough,
++  IN BOOLEAN NoAvbOrangeMode,
++  IN BOOLEAN LicenseTermsAccepted
++  );
 +
 +STATIC VOID
 +ApplyScreenLogDisplaySetting (
@@ -10936,6 +11021,186 @@
 +  return EFI_SUCCESS;
 +}
 +
++STATIC VOID
++LogPostAblMiscBcb (
++  IN EFI_BLOCK_IO_PROTOCOL *BlkIo
++  )
++{
++  UINT32 BlockSize;
++  UINT8  *Buf;
++  CHAR8  Cmd[33];
++  UINTN  i;
++
++  BlockSize = BlkIo->Media->BlockSize;
++  if (BlockSize == 0) {
++    return;
++  }
++  Buf = AllocateZeroPool (BlockSize);
++  if (Buf == NULL) {
++    return;
++  }
++  if (!EFI_ERROR (BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, 0, BlockSize, Buf))) {
++    for (i = 0; i < 32; i++) {
++      Cmd[i] = (Buf[i] >= 0x20 && Buf[i] < 0x7F) ? (CHAR8)Buf[i] : '.';
++    }
++    Cmd[32] = '\0';
++    DEBUG ((EFI_D_WARN, "Post-ABL misc BCB[0..31]='%a'\n", Cmd));
++  }
++  FreePool (Buf);
++}
++
++STATIC EFI_STATUS
++ReadMiscCfgAtOffset (
++  IN  EFI_BLOCK_IO_PROTOCOL *BlkIo,
++  IN  UINTN                 Offset,
++  OUT POST_ABL_MISC_CFG     *OutCfg
++  )
++{
++  EFI_STATUS Status;
++  UINT32     BlockSize;
++  EFI_LBA    Lba;
++  UINTN      OffsetInBlock;
++  UINT8      *Buf;
++  UINT32     CalcCrc = 0;
++
++  BlockSize = BlkIo->Media->BlockSize;
++  if (BlockSize == 0) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++  Lba = (EFI_LBA)(Offset / BlockSize);
++  OffsetInBlock = Offset % BlockSize;
++  if (OffsetInBlock + sizeof (*OutCfg) > BlockSize ||
++      Lba > BlkIo->Media->LastBlock) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++
++  Buf = AllocateZeroPool (BlockSize);
++  if (Buf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
++  if (!EFI_ERROR (Status)) {
++    CopyMem (OutCfg, Buf + OffsetInBlock, sizeof (*OutCfg));
++  }
++  FreePool (Buf);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "ReadMiscCfgAtOffset: ReadBlocks at 0x%x failed: %r\n", Offset, Status));
++    return Status;
++  }
++
++  if (OutCfg->Magic != POST_ABL_MISC_MAGIC ||
++      OutCfg->Version != POST_ABL_MISC_VERSION) {
++    return EFI_NOT_FOUND;
++  }
++
++  Status = gBS->CalculateCrc32 (OutCfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &CalcCrc);
++  if (EFI_ERROR (Status) || CalcCrc != OutCfg->Crc32) {
++    DEBUG ((EFI_D_ERROR,
++            "Post-ABL misc cfg CRC mismatch at 0x%x (got 0x%08x, expected 0x%08x)\n",
++            Offset,
++            CalcCrc,
++            OutCfg->Crc32));
++    return EFI_CRC_ERROR;
++  }
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++WriteMiscCfgAtOffset (
++  IN EFI_BLOCK_IO_PROTOCOL *BlkIo,
++  IN UINTN                 Offset,
++  IN POST_ABL_MISC_CFG     *Cfg
++  )
++{
++  EFI_STATUS Status;
++  UINT32     BlockSize;
++  EFI_LBA    Lba;
++  UINTN      OffsetInBlock;
++  UINT8      *Buf;
++  UINT8      *VerifyBuf;
++  UINT32     Attempt;
++
++  BlockSize = BlkIo->Media->BlockSize;
++  if (BlockSize == 0) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++  Lba = (EFI_LBA)(Offset / BlockSize);
++  OffsetInBlock = Offset % BlockSize;
++  if (OffsetInBlock + sizeof (*Cfg) > BlockSize ||
++      Lba > BlkIo->Media->LastBlock) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++
++  Buf = AllocateZeroPool (BlockSize);
++  VerifyBuf = AllocateZeroPool (BlockSize);
++  if (Buf == NULL || VerifyBuf == NULL) {
++    if (Buf != NULL) {
++      FreePool (Buf);
++    }
++    if (VerifyBuf != NULL) {
++      FreePool (VerifyBuf);
++    }
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
++  if (EFI_ERROR (Status)) {
++    ZeroMem (Buf, BlockSize);
++  }
++  CopyMem (Buf + OffsetInBlock, Cfg, sizeof (*Cfg));
++
++  /* Write, flush and read back; UFS can swallow a write that is not
++   * committed, so verify the exact struct byte-for-byte and retry. */
++  for (Attempt = 0U; Attempt < POST_ABL_MISC_WRITE_ATTEMPTS; Attempt++) {
++    Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
++    if (EFI_ERROR (Status)) {
++      DEBUG ((EFI_D_ERROR,
++              "WriteMiscCfgAtOffset: WriteBlocks at 0x%x failed (attempt %u): %r\n",
++              Offset, Attempt + 1U, Status));
++      continue;
++    }
++
++    if (BlkIo->FlushBlocks != NULL) {
++      Status = BlkIo->FlushBlocks (BlkIo);
++      if (EFI_ERROR (Status)) {
++        DEBUG ((EFI_D_ERROR,
++                "WriteMiscCfgAtOffset: FlushBlocks at 0x%x failed (attempt %u): %r\n",
++                Offset, Attempt + 1U, Status));
++        continue;
++      }
++    }
++
++    Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, VerifyBuf);
++    if (EFI_ERROR (Status)) {
++      DEBUG ((EFI_D_ERROR,
++              "WriteMiscCfgAtOffset: verify ReadBlocks at 0x%x failed (attempt %u): %r\n",
++              Offset, Attempt + 1U, Status));
++      continue;
++    }
++
++    if (CompareMem (VerifyBuf + OffsetInBlock, Cfg, sizeof (*Cfg)) == 0) {
++      DEBUG ((EFI_D_WARN,
++              "WriteMiscCfgAtOffset: stored cfg at misc+0x%x (terms=%u oneshot=%u crc=0x%08x attempt=%u)\n",
++              Offset,
++              Cfg->LicenseTermsAccepted ? 1U : 0U,
++              Cfg->OneShotAction,
++              Cfg->Crc32,
++              Attempt + 1U));
++      FreePool (VerifyBuf);
++      FreePool (Buf);
++      return EFI_SUCCESS;
++    }
++
++    DEBUG ((EFI_D_ERROR,
++            "WriteMiscCfgAtOffset: read-back mismatch at 0x%x (attempt %u)\n",
++            Offset, Attempt + 1U));
++  }
++
++  FreePool (VerifyBuf);
++  FreePool (Buf);
++  return EFI_DEVICE_ERROR;
++}
++
 +STATIC EFI_STATUS
 +ReadPostAblMiscCfg (
 +  OUT UINT8   *OutPrimaryBootTarget,
@@ -10951,12 +11216,7 @@
 +{
 +  EFI_STATUS            Status;
 +  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
-+  UINT32                BlockSize;
-+  EFI_LBA               Lba;
-+  UINTN                 OffsetInBlock;
-+  UINT8                 *Buf = NULL;
 +  POST_ABL_MISC_CFG     Cfg;
-+  UINT32                CalcCrc = 0;
 +
 +  if (OutPrimaryBootTarget != NULL) {
 +    *OutPrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
@@ -10991,40 +11251,15 @@
 +    return Status;
 +  }
 +
-+  BlockSize = BlkIo->Media->BlockSize;
-+  Lba = POST_ABL_MISC_OFFSET / BlockSize;
-+  OffsetInBlock = POST_ABL_MISC_OFFSET % BlockSize;
-+  if (OffsetInBlock + sizeof (POST_ABL_MISC_CFG) > BlockSize ||
-+      Lba > BlkIo->Media->LastBlock) {
-+    return EFI_BAD_BUFFER_SIZE;
-+  }
++  LogPostAblMiscBcb (BlkIo);
 +
-+  Buf = AllocateZeroPool (BlockSize);
-+  if (Buf == NULL) {
-+    return EFI_OUT_OF_RESOURCES;
-+  }
-+
-+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
++  Status = ReadMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
 +  if (EFI_ERROR (Status)) {
-+    FreePool (Buf);
-+    return Status;
-+  }
-+
-+  CopyMem (&Cfg, Buf + OffsetInBlock, sizeof (Cfg));
-+  FreePool (Buf);
-+
-+  if (Cfg.Magic != POST_ABL_MISC_MAGIC ||
-+      Cfg.Version != POST_ABL_MISC_VERSION) {
-+    return EFI_NOT_FOUND;
-+  }
-+
-+  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &CalcCrc);
-+  if (EFI_ERROR (Status) || CalcCrc != Cfg.Crc32) {
 +    DEBUG ((EFI_D_ERROR,
-+            "Post-ABL misc cfg CRC mismatch (got 0x%08x, expected 0x%08x)\n",
-+            CalcCrc,
-+            Cfg.Crc32));
-+    return EFI_CRC_ERROR;
++            "Post-ABL misc cfg at 0x%x unavailable (%r)\n",
++            POST_ABL_MISC_OFFSET,
++            Status));
++    return Status;
 +  }
 +
 +  if (OutPrimaryBootTarget != NULL) {
@@ -11082,10 +11317,6 @@
 +{
 +  EFI_STATUS            Status;
 +  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
-+  UINT32                BlockSize;
-+  EFI_LBA               Lba;
-+  UINTN                 OffsetInBlock;
-+  UINT8                 *Buf = NULL;
 +  POST_ABL_MISC_CFG     Cfg;
 +  UINT8                 ClampedTarget;
 +  UINT8                 ClampedLang;
@@ -11107,24 +11338,6 @@
 +    return Status;
 +  }
 +
-+  BlockSize = BlkIo->Media->BlockSize;
-+  Lba = POST_ABL_MISC_OFFSET / BlockSize;
-+  OffsetInBlock = POST_ABL_MISC_OFFSET % BlockSize;
-+  if (OffsetInBlock + sizeof (POST_ABL_MISC_CFG) > BlockSize ||
-+      Lba > BlkIo->Media->LastBlock) {
-+    return EFI_BAD_BUFFER_SIZE;
-+  }
-+
-+  Buf = AllocateZeroPool (BlockSize);
-+  if (Buf == NULL) {
-+    return EFI_OUT_OF_RESOURCES;
-+  }
-+
-+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
-+  if (EFI_ERROR (Status)) {
-+    ZeroMem (Buf, BlockSize);
-+  }
-+
 +  ZeroMem (&Cfg, sizeof (Cfg));
 +  Cfg.Magic = POST_ABL_MISC_MAGIC;
 +  Cfg.Version = POST_ABL_MISC_VERSION;
@@ -11139,20 +11352,16 @@
 +  Cfg.LicenseTermsAccepted = LicenseTermsAccepted ? 1U : 0U;
 +  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
 +  if (EFI_ERROR (Status)) {
-+    FreePool (Buf);
 +    return Status;
 +  }
 +
-+  CopyMem (Buf + OffsetInBlock, &Cfg, sizeof (Cfg));
-+  Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
-+  FreePool (Buf);
++  Status = WriteMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
 +  if (EFI_ERROR (Status)) {
-+    DEBUG ((EFI_D_ERROR, "WritePostAblMiscCfg: WriteBlocks failed: %r\n", Status));
++    DEBUG ((EFI_D_ERROR,
++            "WritePostAblMiscCfg: write misc+0x%x failed: %r\n",
++            POST_ABL_MISC_OFFSET,
++            Status));
 +    return Status;
-+  }
-+
-+  if (BlkIo->FlushBlocks != NULL) {
-+    BlkIo->FlushBlocks (BlkIo);
 +  }
 +
 +  mPrimaryBootTargetCached = ClampedTarget;
@@ -11239,6 +11448,9 @@
 +                               &NoAvbOrangeMode,
 +                               &LicenseTermsAccepted);
 +  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_WARN,
++            "Post-ABL misc cfg unavailable (%r); using defaults\n",
++            Status));
 +    mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 +    mScreenLogDisplayCached = TRUE;
 +    mRecordEarlyKlogCached = FALSE;
@@ -11266,6 +11478,12 @@
 +  mLicenseTermsAcceptedCached = LicenseTermsAccepted;
 +  PablI18nSetLanguage (UiLanguage);
 +  mPostAblCfgLoaded = TRUE;
++  DEBUG ((EFI_D_WARN,
++          "Post-ABL misc cfg loaded: primary=%u oneshot=%u terms=%u lang=%u\n",
++          PrimaryBootTarget,
++          OneShotAction,
++          LicenseTermsAccepted ? 1U : 0U,
++          UiLanguage));
 +  ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 +
 +  if (OneShotAction != POST_ABL_ONESHOT_NONE) {
@@ -12100,7 +12318,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -137,6 +1426,195 @@
+@@ -137,6 +1573,195 @@
  }
  
  STATIC VOID
@@ -12296,7 +12514,7 @@
  UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
  {
    CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
-@@ -144,6 +1622,258 @@
+@@ -144,6 +1769,259 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -12498,10 +12716,11 @@
 +    Status = SetLicenseTermsAccepted (TRUE);
 +    if (EFI_ERROR (Status)) {
 +      DEBUG ((EFI_D_ERROR,
-+              "[Terms] Failed to persist acceptance to misc (%r), continuing in RAM\n",
++              "[Terms] Failed to persist acceptance to misc (%r); staying on terms screen\n",
 +              Status));
-+      mLicenseTermsAcceptedCached = TRUE;
-+      mPostAblCfgLoaded = TRUE;
++      mWaitForKeyRelease = TRUE;
++      ShowLicenseTermsPersistError (MsgInfo);
++      return;
 +    }
 +    SetLicenseTermsDeclined (FALSE);
 +    if (IsLicenseTermsLaunchedFromFastboot ()) {
@@ -12555,7 +12774,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1884,37 @@
+@@ -154,13 +2032,37 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -12597,7 +12816,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1922,12 @@
+@@ -168,6 +2070,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -12610,7 +12829,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1962,21 @@
+@@ -202,6 +2110,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -12632,7 +12851,7 @@
    }
  }
  
-@@ -313,6 +2088,11 @@
+@@ -313,6 +2236,11 @@
    case DISPLAY_MENU_UNLOCK_CRITICAL:
    case DISPLAY_MENU_LOCK:
    case DISPLAY_MENU_LOCK_CRITICAL:
@@ -12644,7 +12863,7 @@
    case DISPLAY_MENU_FASTBOOT:
      if (OptionIndex < MenuInfo->Info.OptionNum) {
        OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
-@@ -366,6 +2146,26 @@
+@@ -366,6 +2294,26 @@
              {
                  MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
              },
@@ -12671,7 +12890,7 @@
  };
  
  /* Start key detection timer
-@@ -401,6 +2201,10 @@
+@@ -401,6 +2349,10 @@
    STATIC UINT32 LastKey = SCAN_NULL;
    STATIC UINT64 KeyPressStartTime;
  
@@ -12682,7 +12901,7 @@
    if (MenuInfo->Info.TimeoutTime > 0) {
      TimerDiff = GetTimerCountms () - StartTimer;
      if (TimerDiff > (MenuInfo->Info.TimeoutTime) * 1000) {
-@@ -420,6 +2224,16 @@
+@@ -420,6 +2372,16 @@
      goto Exit;
    }
  
@@ -12699,7 +12918,7 @@
    /* Initialize the key press start time when the key is pressed or released */
    if (LastKey != CurrentKey)
      KeyPressStartTime = GetTimerCountms ();
-@@ -449,11 +2263,16 @@
+@@ -449,11 +2411,16 @@
      default:
        break;
      }
@@ -12717,7 +12936,7 @@
    return;
  
  Exit:
-@@ -475,6 +2294,7 @@
+@@ -475,6 +2442,7 @@
  
    if (IsEnableDisplayMenuFlagSupported ()) {
      StartTimer = GetTimerCountms ();
@@ -17925,9 +18144,9 @@
    UINT32 i = 0;
    UINT32 j = 0;
 -  UINT32 MaxLine = 0;
- 
--  ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
 -
+-  ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+ 
 -  if (Value) {
 -    OptionMenuInfo->Info.MsgInfo = mUnlockMenuMsgInfo;
 -    MaxLine = ARRAY_SIZE (mUnlockMenuMsgInfo);
@@ -18085,7 +18304,7 @@
      DrawMenuInit ();
  
      /* Initialize the last menu type */
-@@ -496,3 +594,382 @@
+@@ -496,3 +594,407 @@
  
    return Status;
  }
@@ -18283,6 +18502,7 @@
 +STATIC UINT64        mLicenseTermsStartMs = 0ULL;
 +STATIC UINT32        mLicenseTermsLastRemSec = 0xFFFFFFFFU;
 +STATIC BOOLEAN       mLicenseTermsFromFastboot = FALSE;
++STATIC BOOLEAN       mLicenseTermsPersistFailed = FALSE;
 +
 +STATIC UINT32
 +ComputeLicenseTermsRemainingSec (VOID)
@@ -18360,8 +18580,13 @@
 +  SetMenuLineFromId (&mLicenseTermsMsgInfo[2], STR_TERMS_P1);
 +  SetMenuLineFromId (&mLicenseTermsMsgInfo[3], STR_TERMS_P2);
 +
-+  SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_HINT);
-+  mLicenseTermsMsgInfo[4].FgColor = BGR_WHITE;
++  if (mLicenseTermsPersistFailed) {
++    SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_SAVE_FAILED);
++    mLicenseTermsMsgInfo[4].FgColor = BGR_RED;
++  } else {
++    SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_HINT);
++    mLicenseTermsMsgInfo[4].FgColor = BGR_WHITE;
++  }
 +
 +  SetMenuLineFromId (&mLicenseTermsMsgInfo[6], STR_TERMS_OPT_DECLINE);
 +  mLicenseTermsMsgInfo[6].FgColor = BGR_WHITE;
@@ -18406,6 +18631,7 @@
 +  mLicenseTermsFromFastboot = FromFastbootMenu;
 +  mLicenseTermsStartMs = GetTimerCountms ();
 +  mLicenseTermsLastRemSec = 0xFFFFFFFFU;
++  mLicenseTermsPersistFailed = FALSE;
 +
 +  OptionMenuInfo = &gMenuInfo;
 +  if (FromFastbootMenu) {
@@ -18442,6 +18668,24 @@
 +  SavedIndex = OptionMenuInfo->Info.OptionIndex;
 +  DrawMenuInit ();
 +  return RenderLicenseTermsScreen (OptionMenuInfo, SavedIndex);
++}
++
++VOID
++ShowLicenseTermsPersistError (IN OPTION_MENU_INFO *OptionMenuInfo)
++{
++  UINT32 SavedIndex = LICENSE_TERMS_OPTION_NUM;
++
++  if (!IsEnableDisplayMenuFlagSupported ()) {
++    return;
++  }
++
++  if (OptionMenuInfo == NULL) {
++    OptionMenuInfo = &gMenuInfo;
++  }
++  SavedIndex = OptionMenuInfo->Info.OptionIndex;
++  mLicenseTermsPersistFailed = TRUE;
++  DrawMenuInit ();
++  RenderLicenseTermsScreen (OptionMenuInfo, SavedIndex);
 +}
 +
 +VOID
@@ -25672,9 +25916,9 @@
 +  PablI18nLib
 --- a/QcomModulePkg/Library/PablI18nLib/PablI18nData.h
 +++ b/QcomModulePkg/Library/PablI18nLib/PablI18nData.h
-@@ -0,0 +1,3149 @@
+@@ -0,0 +1,3159 @@
 +/* Auto-generated by scripts/gen_pabl_i18n.py - DO NOT EDIT BY HAND */
-+/* Font source: DroidSansFallbackFull.ttf | Glyphs: 348 x 24x24 1-bit (25056 bytes) */
++/* Font source: DroidSansFallbackFull.ttf | Glyphs: 349 x 24x24 1-bit (25128 bytes) */
 +/* Upstream font attribution: DroidSansFallbackFull.ttf
 + * Copyright (c) 2006, 2007, 2008, 2009, 2010 Google Corp.
 + * Licensed under the Apache License, Version 2.0 (see THIRD_PARTY_NOTICES.md).
@@ -25851,6 +26095,7 @@
 +  [STR_TERMS_P1] = "\nThis project is completely free. Any sale, paid flashing service, or commercial pre-installation is prohibited. If you paid for this, you encountered unauthorized resale - please keep evidence and request a refund on the platform.\n",
 +  [STR_TERMS_P2] = "\nPersonal non-commercial use only; redistributing prebuilt binaries is not permitted. Continuing indicates you agree to the LICENSE at your own risk; if you do not agree, choose the option below to restore stock firmware.\n",
 +  [STR_TERMS_HINT] = "\nUse Volume keys to select, Power key to confirm (Agree unlocks after 10s):\n",
++  [STR_TERMS_SAVE_FAILED] = "\n! Failed to save acceptance to misc. Press Power on Agree to retry.\n",
 +  [STR_TERMS_OPT_DECLINE] = "Do not agree (Stock Restore Mode)",
 +  [STR_TERMS_OPT_ACCEPT_WAIT_FMT] = "Agree and continue (wait %us)",
 +  [STR_TERMS_OPT_ACCEPT] = "Agree and continue",
@@ -26022,6 +26267,7 @@
 +  [STR_TERMS_P1] = "\n\xe6\x9c\xac\xe9\xa1\xb9\xe7\x9b\xae\xe5\xae\x8c\xe5\x85\xa8\xe5\x85\x8d\xe8\xb4\xb9\xef\xbc\x8c\xe4\xb8\xa5\xe7\xa6\x81\xe4\xbb\xbb\xe4\xbd\x95\xe5\xbd\xa2\xe5\xbc\x8f\xe7\x9a\x84\xe5\x94\xae\xe5\x8d\x96\xe3\x80\x81\xe4\xbb\x98\xe8\xb4\xb9\xe4\xbb\xa3\xe5\x88\xb7\xe6\x88\x96\xe5\x95\x86\xe4\xb8\x9a\xe9\xa2\x84\xe8\xa3\x85\xe3\x80\x82\xe5\xa6\x82\xe6\x9e\x9c\xe4\xbd\xa0\xe4\xb8\xba\xe6\xad\xa4\xe6\x94\xaf\xe4\xbb\x98\xe4\xba\x86\xe8\xb4\xb9\xe7\x94\xa8\xef\xbc\x8c\xe8\xaf\xb4\xe6\x98\x8e\xe4\xbd\xa0\xe9\x81\xad\xe9\x81\x87\xe4\xba\x86\xe8\xbf\x9d\xe8\xa7\x84\xe5\x80\x92\xe5\x8d\x96\xef\xbc\x8c\xe5\xbb\xba\xe8\xae\xae\xe7\xab\x8b\xe5\x8d\xb3\xe4\xbf\x9d\xe7\x95\x99\xe8\xaf\x81\xe6\x8d\xae\xe5\x90\x91\xe5\xb9\xb3\xe5\x8f\xb0\xe6\x8a\x95\xe8\xaf\x89\xe9\x80\x80\xe6\xac\xbe\xe3\x80\x82\n",
 +  [STR_TERMS_P2] = "\n\xe4\xbb\x85\xe9\x99\x90\xe4\xb8\xaa\xe4\xba\xba\xe9\x9d\x9e\xe5\x95\x86\xe4\xb8\x9a\xe8\x87\xaa\xe7\x94\xa8\xef\xbc\x8c\xe7\xa6\x81\xe6\xad\xa2\xe4\xba\x8c\xe6\xac\xa1\xe6\x89\x93\xe5\x8c\x85\xe6\x88\x96\xe5\x88\x86\xe5\x8f\x91\xe9\xa2\x84\xe7\xbc\x96\xe8\xaf\x91\xe4\xba\xa7\xe7\x89\xa9\xe3\x80\x82\xe7\xbb\xa7\xe7\xbb\xad\xe4\xbd\xbf\xe7\x94\xa8\xe5\x8d\xb3\xe8\xa1\xa8\xe7\xa4\xba\xe5\x90\x8c\xe6\x84\x8f\xe5\xae\x8c\xe6\x95\xb4 LICENSE \xe6\x9d\xa1\xe6\xac\xbe\xe5\xb9\xb6\xe8\x87\xaa\xe6\x8b\x85\xe5\x88\xb7\xe6\x9c\xba\xe9\xa3\x8e\xe9\x99\xa9\xef\xbc\x9b\xe5\xa6\x82\xe4\xb8\x8d\xe5\x90\x8c\xe6\x84\x8f\xe6\x9c\xac\xe8\xae\xb8\xe5\x8f\xaf\xe5\x8d\x8f\xe8\xae\xae\xef\xbc\x8c\xe5\x8f\xaf\xe9\x80\x89\xe6\x8b\xa9\xe4\xb8\x8d\xe5\x90\x8c\xe6\x84\x8f\xe5\xb9\xb6\xe8\xbf\x9b\xe5\x85\xa5\xe6\x81\xa2\xe5\xa4\x8d\xe5\x8e\x9f\xe5\x8e\x82\xe6\xa8\xa1\xe5\xbc\x8f\xe5\x8d\xb8\xe8\xbd\xbd\xe3\x80\x82\n",
 +  [STR_TERMS_HINT] = "\n\xe8\xaf\xb7\xe6\x8c\x89\xe9\x9f\xb3\xe9\x87\x8f\xe9\x94\xae\xe9\x80\x89\xe6\x8b\xa9\xef\xbc\x8c\xe6\x8c\x89\xe7\x94\xb5\xe6\xba\x90\xe9\x94\xae\xe7\xa1\xae\xe8\xae\xa4\xef\xbc\x88\xe5\x90\x8c\xe6\x84\x8f\xe6\x9d\xa1\xe6\xac\xbe\xe9\x9c\x80\xe7\xad\x89\xe5\xbe\x85 10 \xe7\xa7\x92\xe5\x80\x92\xe8\xae\xa1\xe6\x97\xb6\xef\xbc\x89\xef\xbc\x9a\n",
++  [STR_TERMS_SAVE_FAILED] = "\n! \xe5\x90\x8c\xe6\x84\x8f\xe7\x8a\xb6\xe6\x80\x81\xe5\x86\x99\xe5\x85\xa5 misc \xe5\xa4\xb1\xe8\xb4\xa5\xef\xbc\x8c\xe8\xaf\xb7\xe6\x8c\x89\xe7\x94\xb5\xe6\xba\x90\xe9\x94\xae\xe9\x87\x8d\xe8\xaf\x95\xe5\x90\x8c\xe6\x84\x8f\xe6\x9d\xa1\xe6\xac\xbe\xe3\x80\x82\n",
 +  [STR_TERMS_OPT_DECLINE] = "\xe4\xb8\x8d\xe5\x90\x8c\xe6\x84\x8f\xe6\x9d\xa1\xe6\xac\xbe\xef\xbc\x8c\xe8\xbf\x9b\xe5\x85\xa5\xe6\x81\xa2\xe5\xa4\x8d\xe5\x8e\x9f\xe5\x8e\x82\xe6\xa8\xa1\xe5\xbc\x8f",
 +  [STR_TERMS_OPT_ACCEPT_WAIT_FMT] = "\xe5\x90\x8c\xe6\x84\x8f\xe6\x9d\xa1\xe6\xac\xbe\xe5\xb9\xb6\xe7\xbb\xa7\xe7\xbb\xad (\xe8\xaf\xb7\xe7\xad\x89\xe5\xbe\x85 %u \xe7\xa7\x92)",
 +  [STR_TERMS_OPT_ACCEPT] = "\xe5\x90\x8c\xe6\x84\x8f\xe6\x9d\xa1\xe6\xac\xbe\xe5\xb9\xb6\xe7\xbb\xa7\xe7\xbb\xad",
@@ -26032,9 +26278,9 @@
 +  [STR_DECLINED_VOLATILE_NOTE] = "\xe6\xad\xa4\xe9\x80\x89\xe6\x8b\xa9\xe4\xb8\x8d\xe4\xbc\x9a\xe6\xb0\xb8\xe4\xb9\x85\xe9\x94\x81\xe5\xae\x9a\xe8\xae\xbe\xe5\xa4\x87\xef\xbc\x8c\xe5\x8f\xaf\xe9\x9a\x8f\xe6\x97\xb6\xe9\x80\x89\xe6\x8b\xa9\xe3\x80\x8c\xe7\xab\x8b\xe5\x8d\xb3\xe9\x87\x8d\xe6\x96\xb0\xe9\x98\x85\xe8\xaf\xbb\xe6\x9d\xa1\xe6\xac\xbe\xe3\x80\x8d\xe6\x88\x96\xe9\x87\x8d\xe5\x90\xaf\xe5\x90\x8e\xe5\x86\x8d\xe5\x86\xb3\xe5\xae\x9a\xe3\x80\x82\n\n",
 +};
 +
-+#define PABL_FONT24_GLYPH_COUNT 348U
++#define PABL_FONT24_GLYPH_COUNT 349U
 +
-+STATIC CONST PABL_FONT24_GLYPH mPablFont24Glyphs[348] = {
++STATIC CONST PABL_FONT24_GLYPH mPablFont24Glyphs[349] = {
 +  {0x3001U, {
 +    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 +    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -28363,6 +28609,14 @@
 +    0x0C, 0x03, 0x00, 0x0F, 0x3F, 0xFC, 0x0F, 0x3F, 0xF8, 0x0E, 0x03, 0x00,
 +    0x04, 0xFF, 0xFE, 0x00, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 +  }},
++  {0x8D25U, {
++    0x00, 0x00, 0x00, 0x00, 0x01, 0x80, 0x3F, 0xE3, 0x80, 0x3F, 0xE3, 0x00,
++    0x30, 0x63, 0xFC, 0x32, 0x63, 0xFC, 0x33, 0x67, 0x1C, 0x33, 0x66, 0x18,
++    0x33, 0x66, 0x18, 0x33, 0x6E, 0x18, 0x33, 0x6F, 0x18, 0x33, 0x6F, 0x38,
++    0x33, 0x63, 0xB0, 0x37, 0x61, 0xB0, 0x36, 0x61, 0xF0, 0x36, 0x60, 0xE0,
++    0x1E, 0x00, 0xE0, 0x0D, 0x81, 0xF0, 0x1C, 0xC3, 0xB8, 0x38, 0xE7, 0x1C,
++    0x70, 0x6E, 0x0E, 0x20, 0x0C, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
++  }},
 +  {0x8D39U, {
 +    0x00, 0x42, 0x00, 0x00, 0xC6, 0x00, 0x1F, 0xFF, 0xF0, 0x3F, 0xFF, 0xF8,
 +    0x00, 0xC6, 0x18, 0x0F, 0xFF, 0xF8, 0x1F, 0xFF, 0xF8, 0x18, 0xC6, 0x00,
@@ -29469,7 +29723,7 @@
 +}
 --- a/QcomModulePkg/Library/avb/VerifiedBoot.c
 +++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
-@@ -39,10 +39,44 @@
+@@ -39,10 +39,46 @@
  #include "KeymasterClient.h"
  #include "libavb/libavb.h"
  #include <FastbootLib/FastbootCmds.h>
@@ -29508,13 +29762,15 @@
 +#pragma pack()
 +
 +#define PABL_PARTITION_INFO_TYPE_GPT 2U
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +STATIC EFI_GUID mPablPartitionInfoProtocolGuid = {
 +  0x8cf2f62c, 0xbc9b, 0x4821, { 0x80, 0x8d, 0xec, 0x9e, 0xc4, 0x21, 0xa1, 0xa0 }
 +};
++#endif
  
  STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
  STATIC CONST CHAR8 *VerifiedState = " androidboot.verifiedbootstate=";
-@@ -94,33 +128,26 @@
+@@ -94,33 +130,26 @@
    AvbSlotVerifyData *SlotData;
  } VB2Data;
  
@@ -29555,7 +29811,7 @@
  
  UINT32
  GetAVBVersion ()
-@@ -142,6 +169,54 @@
+@@ -142,6 +171,54 @@
    return (GetAVBVersion () > NO_AVB);
  }
  
@@ -29610,7 +29866,7 @@
  STATIC EFI_STATUS
  AppendVBCmdLine (BootInfo *Info, CONST CHAR8 *Src)
  {
-@@ -172,7 +247,8 @@
+@@ -172,7 +249,8 @@
  
  STATIC EFI_STATUS
  NoAVBLoadReqImage (BootInfo *Info, VOID **DtboImage,
@@ -29620,7 +29876,7 @@
  {
    EFI_STATUS Status = EFI_SUCCESS;
    Slot CurrentSlot = {{0}};
-@@ -219,7 +295,7 @@
+@@ -219,7 +297,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
@@ -29629,7 +29885,7 @@
  
    AvbStatus = Ops->get_size_of_partition (Ops,
                                            AsciiPname,
-@@ -242,10 +318,16 @@
+@@ -242,10 +320,16 @@
    DEBUG ((EFI_D_VERBOSE, "VB: Trying to allocate memory "
                           "for DTBO: 0x%x\n", PartSize));
    *DtboSize = (UINT32) PartSize;
@@ -29648,7 +29904,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
-@@ -345,7 +427,7 @@
+@@ -345,7 +429,7 @@
  
    /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
     * as if we loaded from the boot partition */
@@ -29657,7 +29913,7 @@
    return Status;
  }
  
-@@ -353,7 +435,7 @@
+@@ -353,7 +437,7 @@
    Load Partition Boot image if the boot image is v3
  **/
  STATIC EFI_STATUS
@@ -29666,7 +29922,7 @@
  {
    EFI_STATUS Status;
    CHAR16 Pname[MAX_GPT_NAME_SIZE];
-@@ -362,7 +444,7 @@
+@@ -362,7 +446,7 @@
    Status = NoAVBLoadReqImage (Info,
             (VOID **)&(Info->Images[ImgIdx].ImageBuffer),
             (UINT32 *)&(Info->Images[ImgIdx].ImageSize),
@@ -29675,7 +29931,7 @@
    if (Status == EFI_NO_MEDIA) {
        DEBUG ((EFI_D_INFO, "No %s partition is found, Skipping\n", PartName));
        if (Info->Images[ImgIdx].ImageBuffer != NULL) {
-@@ -385,7 +467,7 @@
+@@ -385,7 +469,7 @@
      goto Err;
    }
  
@@ -29684,7 +29940,7 @@
    Info-> NumLoadedImages++;
  
    return EFI_SUCCESS;
-@@ -435,6 +517,47 @@
+@@ -435,6 +519,47 @@
  }
  
  
@@ -29732,7 +29988,7 @@
  STATIC EFI_STATUS
  LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
  {
-@@ -469,6 +592,9 @@
+@@ -469,6 +594,9 @@
    if (BootImageLoaded) {
      ImageHdrBuffer = Info->Images[0].ImageBuffer;
      ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
@@ -29742,7 +29998,7 @@
    } else {
      Status = LoadImageHeader (Info->Pname, &ImageHdrBuffer, &ImageHdrSize);
      if (Status != EFI_SUCCESS ||
-@@ -537,7 +663,7 @@
+@@ -537,7 +665,7 @@
        Status = EFI_OUT_OF_RESOURCES;
        goto ErrImg;
      }
@@ -29751,7 +30007,7 @@
      Info->NumLoadedImages = 1;
    }
  
-@@ -545,7 +671,11 @@
+@@ -545,7 +673,11 @@
  
  SkipImageVerification:
    if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE) {
@@ -29764,7 +30020,7 @@
      if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
                 "ERROR: Failed to load vendor_boot Image : %r\n", Status));
-@@ -554,7 +684,7 @@
+@@ -554,7 +686,7 @@
  
      if (BootIntoRecovery &&
          IsRecoveryHasNoKernel ()) {
@@ -29773,7 +30029,7 @@
  
        if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
-@@ -566,7 +696,10 @@
+@@ -566,7 +698,10 @@
  
    if ((Info->HasBootInitRamdisk) &&
       (Info->HeaderVersion >= BOOT_HEADER_VERSION_FOUR)) {
@@ -29785,7 +30041,7 @@
      if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
                 "ERROR: Failed to load init boot Image : %r\n", Status));
-@@ -630,11 +763,18 @@
+@@ -630,11 +765,18 @@
      return Status;
    }
  
@@ -29809,7 +30065,7 @@
    if (Status == EFI_NO_MEDIA) {
        DEBUG ((EFI_D_INFO, "No dtbo partition is found, Skip dtbo\n"));
        if (Info->Images[*ImgIdx].ImageBuffer != NULL) {
-@@ -653,7 +793,7 @@
+@@ -653,7 +795,7 @@
        goto Err;
      }
  
@@ -29818,7 +30074,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +834,1254 @@
+@@ -694,15 +836,1260 @@
    return Status;
  }
  
@@ -30571,6 +30827,7 @@
 +  return EFI_SUCCESS;
 +}
 +
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +/*
 + * Locate the misc GPT partition from UEFI protocols. AvbLib is a BASE library,
 + * so it cannot call BootLib's static GetBlkIOHandles helper directly.
@@ -30714,6 +30971,7 @@
 +  }
 +  return NOAVB_VBH_REC_VALID;
 +}
++#endif
 +
 +STATIC VOID
 +ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
@@ -30732,11 +30990,13 @@
 +  BOOLEAN      FromOemPartition = FALSE;
 +  BOOLEAN      BootPkMatchesOem = FALSE;
 +  BOOLEAN      UseStockVbhBaseline = FALSE;
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +  BOOLEAN      UseDynamicStockVbh = FALSE;
 +  PABL_NO_AVB_VBH_RECORD DynamicRecord;
 +  NOAVB_VBH_REC_STATUS   DynamicStatus = NOAVB_VBH_REC_NONE;
 +  Slot         CurrentSlot;
 +  UINT8        CurrentSlotIndex = 0xFF;
++#endif
 +  BOOLEAN      UseRealOrange = IsNoAvbRealOrangeActive ();
 +  UINT8        *OemPkBuf = NULL;
 +  UINT8        *BootPkBuf = NULL;
@@ -30757,8 +31017,10 @@
 +  EFI_STATUS   VbhStatus;
 +
 +  ZeroMem (&Data, sizeof (Data));
++#if PABL_NO_AVB_STOCK_VBH_ENABLED
 +  ZeroMem (&DynamicRecord, sizeof (DynamicRecord));
 +  ZeroMem (&CurrentSlot, sizeof (CurrentSlot));
++#endif
 +  ZeroMem (VbhDigest, sizeof (VbhDigest));
 +  ZeroMem (OemPkSha256, sizeof (OemPkSha256));
 +  ZeroMem (BootPkSha256, sizeof (BootPkSha256));
@@ -31073,7 +31335,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +2132,7 @@
+@@ -753,7 +2140,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -31082,7 +31344,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1347,6 +2726,7 @@
+@@ -1347,6 +2734,7 @@
  
  
  STATIC EFI_STATUS
@@ -31090,7 +31352,7 @@
  LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
                          BOOLEAN SetRotAndBootStateAndVBH
  #ifndef USE_DUMMY_BCC
-@@ -1410,7 +2790,7 @@
+@@ -1410,7 +2798,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {
@@ -31099,7 +31361,7 @@
      if ((MAX_SLOT_SUFFIX_SZ + 1) > AsciiStrLen (PnameAscii)) {
        DEBUG ((EFI_D_ERROR, "ERROR: Can not determine slot suffix\n"));
        Status = EFI_INVALID_PARAMETER;
-@@ -2084,20 +3464,23 @@
+@@ -2084,20 +3472,23 @@
    }
  
    /* check early if recovery exists and has a kernel size */
@@ -31133,7 +31395,7 @@
  
    Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"init_boot",
                                       &InitBootHdr,
-@@ -2106,13 +3489,15 @@
+@@ -2106,13 +3497,15 @@
    /* check early if init_boot exists */
    if (!Status &&
        InitBootHdrSz) {
@@ -31155,7 +31417,7 @@
      }
    }
  
-@@ -2130,22 +3515,24 @@
+@@ -2130,22 +3523,24 @@
    Info->PvmFwSizeActual = 0;
  
  #ifdef PVMFW_BCC
@@ -31194,7 +31456,7 @@
    }
  #endif
  
-@@ -2220,18 +3607,26 @@
+@@ -2220,18 +3615,26 @@
    /* Load and Authenticate */
    switch (AVBVersion) {
    case NO_AVB:
@@ -31395,7 +31657,7 @@
 +  gQcomTokenSpaceGuid.PcdPablDeclinedRestoreTargets|"raw_boot,abl,xbl,partition:4"|VOID*|0x00015017
 --- a/QcomModulePkg/Resources/pabl_i18n.json
 +++ b/QcomModulePkg/Resources/pabl_i18n.json
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,708 @@
 +{
 +  "STR_MENU_START": {
 +    "en": "START",
@@ -32066,6 +32328,10 @@
 +  "STR_TERMS_HINT": {
 +    "en": "\nUse Volume keys to select, Power key to confirm (Agree unlocks after 10s):\n",
 +    "zh": "\n请按音量键选择，按电源键确认（同意条款需等待 10 秒倒计时）：\n"
++  },
++  "STR_TERMS_SAVE_FAILED": {
++    "en": "\n! Failed to save acceptance to misc. Press Power on Agree to retry.\n",
++    "zh": "\n! 同意状态写入 misc 失败，请按电源键重试同意条款。\n"
 +  },
 +  "STR_TERMS_OPT_DECLINE": {
 +    "en": "Do not agree (Stock Restore Mode)",

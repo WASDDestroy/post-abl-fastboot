@@ -1,0 +1,347 @@
+Redmi K90 Ultra（warsaw / M332BF）固件提取清单
+================================================
+
+来源固件：HyperOS 4.0.8.0.XHPCNXM（Android 17）
+设备名称：Redmi K90 Ultra
+内部代号：warsaw
+零售型号：M332BF
+平台：高通骁龙 8 Elite（sun / SM8750，PakalaPkg）
+
+一、输入镜像与校验值
+--------------------
+以下镜像来自用户提供的原厂镜像/分区表目录；除注明外，均只作为反编译、参数核对与
+特征提取的输入，不随本设备包提交到仓库。
+
+镜像                 大小（字节）   SHA-256
+uefi.elf             2839004        ad0e5c850836e5d3abb3deca84a864622804b6edfabc9792ce36122009838f73
+vendor_boot.img      100663296      4c84bf5213b98727ff5e012506c90be10e53ebace370cc213bd80f7f8beddd60
+dtbo.img             18874368       a04644657ac31a39762b544f8ce0ec8a8d7c3d39121c4d0cc13b63837c91a89b
+xbl_config.elf       345376         1b91a0de5b38873f3b2835601916420c465322326f220d98c4ce54ea3323ae99
+boot.img             100663296      3236645fbab87f904a3393befc7673b10c85cbb2c9d453ab23745d792af1d80b
+init_boot.img        8388608        fbd58ad0bc9d3ef46ba112ca66820b7d344cdbf57389f87a630b046effcddfba
+gpt_main4.bin        24576          180aaa6779fb054a58c931f04f5bac3982fc690d752ee0aae079904933d21e32
+
+3.0.302 系统 ABL/XBL（用户指定引导基线，不参与本设备包编译，也不嵌入 BootImg v4）：
+abl.img（3.0.302）   335872         09a8f5a100d7bd678f0802f0df4b01e2e72c91460f9d6074ce89b951bddb8603
+xbl.img（3.0.302）   1191936        75274584660908c5fa7a24ff49736b01f30e70c5c238a25e5c2f0303acbc8b2d
+
+二、提取与复用摘要
+------------------
+- uefi.elf 共解析出 198 个 FFS 条目，其中 88 个 FREEFORM RAW 文件进入
+  Binaries/RawFiles/；67 个驱动的 PE32 映像按 GUID 重新提取为 .efi；56 个 .depex
+  来自原厂 FFS（其余驱动没有原厂 DEPEX；FontDxe.depex 为下述回退文件）。68 个 .inf
+  为 haotian 设备包的构建元数据模板，不包含设备固件代码。
+- 原厂 uefi.elf 不含 FontDxe（GUID ed15ffd5-bc96-4107-9118-95366600188e）；
+  FontDxe.efi、FontDxe.depex、FontDxe.inf 按 new-device-guide 允许的回退路径复用
+  haotian 设备包中的纯 HII 字体驱动。
+- vendor_boot.img 的第 0 个 attached DTB 提取为
+  DeviceTreeBlob/Android/android-warsaw.dtb（519879 字节）；
+  DeviceTreeBlob/Linux/linux-warsaw.dtb 为 vendor_boot 中的 72 字节最小 FDT 占位。
+- ACPI/DSDT.aml 与同平台 haotian、dada 设备包中的文件字节一致
+  （SHA-256 ff834ac84ba8f2efae1747c77967eb73fb8c8f9e64c0071f72cc21dcad116624）。
+  本设备包沿用同平台 haotian/dada 的 DSDT.aml，未从 warsaw 输入镜像单独提取该表，
+  亦未声称其为 warsaw 独有提取物。
+- 8 个 Post-ABL DXE 补丁的定位方法、偏移、写入字节及校验值见
+  docs/adaptation/xiaomi.md 的 warsaw 章节；补丁前/后 SHA-256 以设备包内的实际
+  二进制为准。未修改的 TzDxeLA 与未加载的 GlinkDxe 亦在该章节说明。
+- 设备源码文件（APRIORI.inc、Defines.dsc.inc、DXE.dsc.inc、DXE.inc、
+  PcdsFixedAtBuild.dsc.inc、Library/PlatformConfigurationMapLib、
+  Library/PlatformMemoryMapLib 等）由 haotian 模板派生并按 warsaw 的 FFS 布局、
+  xbl_config.elf 与 vendor_boot.img 反编译结果核对；其中 DXE.inc、
+  PcdsFixedAtBuild.dsc.inc 含 warsaw 专属差异。它们属于源码资产，不是原厂二进制
+  提取物。
+
+三、Binaries/、DeviceTreeBlob/、ACPI/ 文件清单
+----------------------------------------------
+来源列说明：
+  uefi.elf             从 warsaw 原厂 uefi.elf 的 FFS 中提取
+  vendor_boot.img      从 warsaw 原厂 vendor_boot.img 中提取
+  haotian (fallback)   原厂缺失时按指南回退复用的同平台文件
+  haotian (template)   构建元数据模板
+  haotian (shared)     与同平台设备一致的共用文件
+
+来源	路径
+haotian (shared)	ACPI/DSDT.aml
+uefi.elf	Binaries/QcomPkg/Drivers/ASN1X509Dxe/ASN1X509Dxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ASN1X509Dxe/ASN1X509Dxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ClockDxe/ClockDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ClockDxe/ClockDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ClockDxe/ClockDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/DALSYSDxe/DALSYSDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/DiskIoDxe/DiskIoDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/DiskIoDxe/DiskIoDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/EXFG/EXFG.depex
+uefi.elf	Binaries/QcomPkg/Drivers/EXFG/EXFG.efi
+haotian (template)	Binaries/QcomPkg/Drivers/EXFG/EXFG.inf
+uefi.elf	Binaries/QcomPkg/Drivers/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.depex
+uefi.elf	Binaries/QcomPkg/Drivers/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.efi
+haotian (template)	Binaries/QcomPkg/Drivers/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
+uefi.elf	Binaries/QcomPkg/Drivers/EnvDxe/EnvDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/EnvDxe/EnvDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/EnvDxe/EnvDxe.inf
+haotian (fallback)	Binaries/QcomPkg/Drivers/FontDxe/FontDxe.depex
+haotian (fallback)	Binaries/QcomPkg/Drivers/FontDxe/FontDxe.efi
+haotian (fallback)	Binaries/QcomPkg/Drivers/FontDxe/FontDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/FvUtilsDxe/FvDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/FvUtilsDxe/FvDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/FvUtilsDxe/FvDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/HALIOMMUDxe/HALIOMMUDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/HSUartDxe/HSUartDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/HSUartDxe/HSUartDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/HSUartDxe/HSUartDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/HWIODxe/HWIODxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/HWIODxe/HWIODxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/HWIODxe/HWIODxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/I2CDxe/I2CDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/I2CDxe/I2CDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/I2CDxe/I2CDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ICBDxe/ICBDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ICBDxe/ICBDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ICBDxe/ICBDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/IPCCDxe/IPCCDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/IPCCDxe/IPCCDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/IPCCDxe/IPCCDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/MailboxDxe/MailboxDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/MailboxDxe/MailboxDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/MailboxDxe/MailboxDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/NpaDxe/NpaDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/NpaDxe/NpaDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/NpaDxe/NpaDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PILDxe/PILDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PILDxe/PILDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PILDxe/PILDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ParserDxe/ParserDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ParserDxe/ParserDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ParserDxe/ParserDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PartitionDxe/PartitionDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PartitionDxe/PartitionDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PmicDxe/PmicDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PmicDxe/PmicDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PmicDxe/PmicDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PmicGlinkDxe/PmicGlinkDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PsStateDxe/PsStateDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PsStateDxe/PsStateDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PsStateDxe/PsStateDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/QRKSDxe/QRKSDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/QRKSDxe/QRKSDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/QcomChargerDxeLA/QcomChargerDxeLA.depex
+uefi.elf	Binaries/QcomPkg/Drivers/QcomChargerDxeLA/QcomChargerDxeLA.efi
+haotian (template)	Binaries/QcomPkg/Drivers/QcomChargerDxeLA/QcomChargerDxeLA.inf
+uefi.elf	Binaries/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/QcomScmiDxe/QcomScmiDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/QupDxe/QupDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/QupDxe/QupDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/QupDxe/QupDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/RNGDxe/RngDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/RNGDxe/RngDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/RNGDxe/RngDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ResetRuntimeDxe/ResetRuntimeDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ResetRuntimeDxe/ResetRuntimeDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ResetRuntimeDxe/ResetRuntimeDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/RmVmDxe/RmVmDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/RmVmDxe/RmVmDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/RmVmDxe/RmVmDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/RpmhDxe/RpmhDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/RpmhDxe/RpmhDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SPIDxe/SPIDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SPIDxe/SPIDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SPIDxe/SPIDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SPMIDxe/SPMIDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SPMIDxe/SPMIDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SPMIDxe/SPMIDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SPSSDxe/SPSSDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SPSSDxe/SPSSDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ScmDxeCompat/ScmDxeCompat.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ScmDxeCompat/ScmDxeCompat.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SdccDxe/SdccDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SdccDxe/SdccDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SdccDxe/SdccDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SecRSADxe/SecRSADxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SecRSADxe/SecRSADxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SecRSADxe/SecRSADxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SerialPortDxe/SerialPortDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SerialPortDxe/SerialPortDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SerialPortDxe/SerialPortDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ShmBridgeDxeLA/ShmBridgeDxeLA.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ShmBridgeDxeLA/ShmBridgeDxeLA.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SimpleTextInOutSerialDxe/SimpleTextInOutSerial.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SimpleTextInOutSerialDxe/SimpleTextInOutSerial.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SimpleTextInOutSerialDxe/SimpleTextInOutSerial.inf
+uefi.elf	Binaries/QcomPkg/Drivers/SmemDxe/SmemDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/SmemDxe/SmemDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/SmemDxe/SmemDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/TLMMDxe/TLMMDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/TLMMDxe/TLMMDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/TLMMDxe/TLMMDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/TsensDxe/TsensDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/TsensDxe/TsensDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/TsensDxe/TsensDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/TzDxeLA/TzDxeLA.efi
+haotian (template)	Binaries/QcomPkg/Drivers/TzDxeLA/TzDxeLA.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UCDxe/UCDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UCDxe/UCDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UCDxe/UCDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UFSDxe/UFSDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UFSDxe/UFSDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/ULogDxe/ULogDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/ULogDxe/ULogDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/ULogDxe/ULogDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbBusDxe/UsbBusDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbBusDxe/UsbBusDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbInitDxe/UsbInitDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbMassStorageDxe/UsbMassStorageDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbMassStorageDxe/UsbMassStorageDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbPwrCtrlDxe/UsbPwrCtrlDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/VcsDxe/VcsDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/VcsDxe/VcsDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/VcsDxe/VcsDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/VerifiedBootDxe/VerifiedBootDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/VerifiedBootDxe/VerifiedBootDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/XhciDxe/XhciDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+uefi.elf	Binaries/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.depex
+uefi.elf	Binaries/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.efi
+haotian (template)	Binaries/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
+uefi.elf	Binaries/RawFiles/BDS_Menu.cfg
+uefi.elf	Binaries/RawFiles/PanelSimConfig.csv
+uefi.elf	Binaries/RawFiles/Panel_O11U_42_02_0a_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O11U_42_02_0b_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O18_38_0c_0a_prim_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O18_42_02_0a_sec_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O1_38_0c_0b_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O1_42_02_0a_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O2_42_02_0a_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O3_36_02_0b_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O3_42_0d_0a_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O8_42_02_0a_prim_ltpo_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_O8_42_02_0a_sec_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_P11_42_02_0b_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_P11_42_0d_0a_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_P11_42_0d_0a_p00_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_P11_42_0d_0a_p10_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_P12X_42_02_0a_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_P81_35_02_0b_dualdsi_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_P81_42_02_0a_dualdsi_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_boe_amoled_fhd_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_boe_amoled_wqhd_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_boe_amoled_wqhd_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_nt36860_wqhd_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_nt36860_wqhd_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_10bit_wqhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_cphy_demura.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_demura_nspr.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_cmd_spr.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_cphy_demura.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_demura_nspr.xml
+uefi.elf	Binaries/RawFiles/Panel_nt37801_120hz_wqhd_plus_dsc_vid_spr.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_demura.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_cmd_hdk.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_120hz_fhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_cmd_cphy.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_144hz_fhd_plus_dsc_vid_cphy.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_r66451_60hz_fhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_rumi_cwb_vga_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_cmd_nspr.xml
+uefi.elf	Binaries/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_sec_nt37801_120hz_wqhd_plus_dsc_vid_nspr.xml
+uefi.elf	Binaries/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
+uefi.elf	Binaries/RawFiles/Panel_sec_vtdr6130_144hz_fhd_plus_dsc_vid_rfi.xml
+uefi.elf	Binaries/RawFiles/Panel_secondary_truly_1080p_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_secondary_truly_1080p_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_secondary_vtdr6130_144hz_fhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_sharp_1080p_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_sharp_120hz_qhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_sharp_120hz_qhdpipe_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_sharp_4k_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_sharp_4k_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_1080p_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_1080p_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_wqxga_cmd_splitlink.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_wqxga_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_wqxga_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_wqxga_dual_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_truly_wqxga_dual_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_120hz_fhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_demura.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_cmd_rfi.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_144hz_fhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/Panel_vtdr6130_60hz_fhd_plus_dsc_vid.xml
+uefi.elf	Binaries/RawFiles/SecParti.cfg
+uefi.elf	Binaries/RawFiles/logo1.bmp
+uefi.elf	Binaries/RawFiles/sprconfig_nt37801_120hz_fhd_plus_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/sprconfig_o2_42_02_0a_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/sprconfig_o3_36_02_0b_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/sprconfig_o3_42_0d_0a_dsc_cmd.xml
+uefi.elf	Binaries/RawFiles/uefipil.cfg
+uefi.elf	Binaries/RawFiles/uefiplat.cfg
+vendor_boot.img	DeviceTreeBlob/Android/android-warsaw.dtb
+vendor_boot.img	DeviceTreeBlob/Linux/linux-warsaw.dtb

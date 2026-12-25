@@ -33,6 +33,13 @@ static const pabl_gpt_hole_def_t DADA_GPT_HOLES[] = {
 };
 #define DADA_GPT_HOLE_COUNT (sizeof(DADA_GPT_HOLES) / sizeof(DADA_GPT_HOLES[0]))
 
+static const pabl_gpt_hole_def_t WARSAW_GPT_HOLES[] = {
+    { "vbmeta_a", 164998ULL, 32ULL,  SELINUX_CTX_VENDOR_AB_BLK, 0 },
+    { "pvmfw_a",  244822ULL, 256ULL, SELINUX_CTX_VENDOR_AB_BLK, 0 },
+    { "pvmfw_b",  482444ULL, 256ULL, SELINUX_CTX_VENDOR_AB_BLK, 1 },
+};
+#define WARSAW_GPT_HOLE_COUNT (sizeof(WARSAW_GPT_HOLES) / sizeof(WARSAW_GPT_HOLES[0]))
+
 static uint32_t read_le32(const uint8_t *p)
 {
     return ((uint32_t)p[0]) |
@@ -111,6 +118,16 @@ static int is_dada_alias(const char *device_key)
             strcasecmp(device_key, "sm8750/xiaomi-dada") == 0);
 }
 
+static int is_warsaw_alias(const char *device_key)
+{
+    if (!device_key || !device_key[0]) return 0;
+    return (strcasecmp(device_key, "warsaw") == 0 ||
+            strcasecmp(device_key, "M332BF") == 0 ||
+            strcasecmp(device_key, "Redmi K90 Ultra") == 0 ||
+            strcasecmp(device_key, "xiaomi-warsaw") == 0 ||
+            strcasecmp(device_key, "sm8750/xiaomi-warsaw") == 0);
+}
+
 static int lookup_builtin_preset(const char *device_key,
                                  const pabl_gpt_hole_def_t **out_src,
                                  size_t *out_src_count)
@@ -128,6 +145,11 @@ static int lookup_builtin_preset(const char *device_key,
     if (is_dada_alias(device_key)) {
         *out_src = DADA_GPT_HOLES;
         *out_src_count = DADA_GPT_HOLE_COUNT;
+        return 1;
+    }
+    if (is_warsaw_alias(device_key)) {
+        *out_src = WARSAW_GPT_HOLES;
+        *out_src_count = WARSAW_GPT_HOLE_COUNT;
         return 1;
     }
     return 0;

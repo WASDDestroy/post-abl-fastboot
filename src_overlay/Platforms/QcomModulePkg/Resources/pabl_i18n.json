@@ -669,6 +669,10 @@
     "en": "\nUse Volume keys to select, Power key to confirm (Agree unlocks after 10s):\n",
     "zh": "\n请按音量键选择，按电源键确认（同意条款需等待 10 秒倒计时）：\n"
   },
+  "STR_TERMS_SAVE_FAILED": {
+    "en": "\n! Failed to save acceptance to misc. Press Power on Agree to retry.\n",
+    "zh": "\n! 同意状态写入 misc 失败，请按电源键重试同意条款。\n"
+  },
   "STR_TERMS_OPT_DECLINE": {
     "en": "Do not agree (Stock Restore Mode)",
     "zh": "不同意条款，进入恢复原厂模式"

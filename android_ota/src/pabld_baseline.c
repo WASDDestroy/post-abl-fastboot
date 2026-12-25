@@ -421,7 +421,8 @@ int pabld_eval_vbh_badge_ok(int active_slot, const char *migrated_slot_opt,
 }
 
 void pabld_format_module_prop_description(int slot, int has_pabl, int baseline_ok, int pinned_ok,
-                                          int vbh_ok, int has_err, const char *err_txt,
+                                          int vbh_ok, int fw_update_avail,
+                                          int has_err, const char *err_txt,
                                           const char *migrated_slot_opt,
                                           char *out_desc, size_t out_sz)
 {
@@ -430,32 +431,39 @@ void pabld_format_module_prop_description(int slot, int has_pabl, int baseline_o
     const char *ok_emo = "\xE2\x9C\x85";
     const char *no_emo = "\xE2\x9D\x8C";
     const char *warn_emo = "\xE2\x9A\xA0\xEF\xB8\x8F";
+    const char *up_emo = "\xE2\xAC\x86\xEF\xB8\x8F";
     const char *vbh_emo = vbh_ok ? ok_emo : warn_emo;
+    char fw_seg[32];
+    if (fw_update_avail) {
+        snprintf(fw_seg, sizeof(fw_seg), " | Available FW %s", up_emo);
+    } else {
+        fw_seg[0] = '\0';
+    }
 
     if (has_err) {
-        snprintf(out_desc, out_sz, "%s[Status: ERROR %s, %s]",
-                 prefix, no_emo, (err_txt && err_txt[0]) ? err_txt : "unknown");
+        snprintf(out_desc, out_sz, "%s[Status: ERROR %s, %s%s]",
+                 prefix, no_emo, (err_txt && err_txt[0]) ? err_txt : "unknown", fw_seg);
     } else if (slot >= 0 && !has_pabl) {
-        snprintf(out_desc, out_sz, "%s[Status: ERROR %s, active boot has no PABL-FB trailing boot]",
-                 prefix, no_emo);
+        snprintf(out_desc, out_sz, "%s[Status: ERROR %s, active boot has no PABL-FB trailing boot%s]",
+                 prefix, no_emo, fw_seg);
     } else if (migrated_slot_opt && migrated_slot_opt[0]) {
-        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s | VBHash %s, migrated to %s, reboot ready]",
-                 prefix, ok_emo, ok_emo, vbh_emo, migrated_slot_opt);
+        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s | VBHash %s%s, migrated to %s, reboot ready]",
+                 prefix, ok_emo, ok_emo, vbh_emo, fw_seg, migrated_slot_opt);
     } else if (baseline_ok && pinned_ok) {
-        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s | VBHash %s]",
-                 prefix, ok_emo, ok_emo, vbh_emo);
+        snprintf(out_desc, out_sz, "%s[Status: Baseline %s | Pinned %s | VBHash %s%s]",
+                 prefix, ok_emo, ok_emo, vbh_emo, fw_seg);
     } else if (!baseline_ok && pinned_ok) {
         snprintf(out_desc, out_sz,
-                 "%s[Status: Baseline %s | Pinned %s | VBHash %s, apply full OTA or init-baseline first]",
-                 prefix, no_emo, ok_emo, vbh_emo);
+                 "%s[Status: Baseline %s | Pinned %s | VBHash %s%s, apply full OTA or init-baseline first]",
+                 prefix, no_emo, ok_emo, vbh_emo, fw_seg);
     } else if (baseline_ok && !pinned_ok) {
         snprintf(out_desc, out_sz,
-                 "%s[Status: Baseline %s | Pinned %s | VBHash %s, run capture-pinned first]",
-                 prefix, ok_emo, no_emo, vbh_emo);
+                 "%s[Status: Baseline %s | Pinned %s | VBHash %s%s, run capture-pinned first]",
+                 prefix, ok_emo, no_emo, vbh_emo, fw_seg);
     } else {
         snprintf(out_desc, out_sz,
-                 "%s[Status: Baseline %s | Pinned %s | VBHash %s, run capture-pinned & apply full OTA or init-baseline]",
-                 prefix, no_emo, no_emo, vbh_emo);
+                 "%s[Status: Baseline %s | Pinned %s | VBHash %s%s, run capture-pinned & apply full OTA or init-baseline]",
+                 prefix, no_emo, no_emo, vbh_emo, fw_seg);
     }
 }
 
@@ -564,10 +572,28 @@ void pabld_update_module_prop_description(const char *migrated_slot_opt)
         }
     }
 
+    int fw_update_avail = 0;
+    {
+        uint32_t run_pabl_code = 0;
+        char run_pabl_name[64] = {0};
+        pabld_detect_running_pabl_version(&run_pabl_code, run_pabl_name, sizeof(run_pabl_name));
+        pabl_update_hint_t hint;
+        memset(&hint, 0, sizeof(hint));
+        int hstate = PABL_HINT_STATE_EMPTY;
+        char herr[128] = {0};
+        if (pabld_read_misc_update_hint_path(NULL, &hint, &hstate, herr, sizeof(herr)) == 0 &&
+            hstate == PABL_HINT_STATE_VALID &&
+            (hint.flags & PABL_UPD_FLAG_ENABLED) != 0U &&
+            hint.latest_pabl_ver_code > run_pabl_code &&
+            hint.dismissed_ver_code < hint.latest_pabl_ver_code) {
+            fw_update_avail = 1;
+        }
+    }
+
     char new_desc[512];
     pabld_format_module_prop_description(slot, has_pabl, baseline_ok, pinned_ok,
-                                         vbh_ok, has_err, err_txt, migrated_slot_opt,
-                                         new_desc, sizeof(new_desc));
+                                         vbh_ok, fw_update_avail, has_err, err_txt,
+                                         migrated_slot_opt, new_desc, sizeof(new_desc));
     (void)pabld_rewrite_module_prop_description_file(prop_path, new_desc);
 }
 

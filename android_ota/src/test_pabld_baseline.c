@@ -155,20 +155,26 @@ int main(void)
 
     /* 5. module.prop description formatter, VBH badge evaluator & atomic file rewriter */
     char desc[512];
-    pabld_format_module_prop_description(0, 1, 1, 1, 1, 1, "boom", NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, 1, "boom", NULL, desc, sizeof(desc));
     assert(strstr(desc, "Status: ERROR") != NULL && strstr(desc, "boom") != NULL);
-    pabld_format_module_prop_description(0, 0, 1, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 0, 1, 1, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
     assert(strstr(desc, "active boot has no PABL-FB trailing boot") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, NULL, "_b", desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, 0, NULL, "_b", desc, sizeof(desc));
     assert(strstr(desc, "VBHash \xE2\x9C\x85, migrated to _b, reboot ready") != NULL);
-    pabld_format_module_prop_description(0, 1, 0, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 0, 1, 0, 0, 0, NULL, NULL, desc, sizeof(desc));
     assert(strstr(desc, "VBHash \xE2\x9A\xA0\xEF\xB8\x8F, apply full OTA or init-baseline first") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 0, 1, 0, NULL, NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 1, 0, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
     assert(strstr(desc, "VBHash \xE2\x9C\x85, run capture-pinned first") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
     assert(strstr(desc, "[Status: Baseline \xE2\x9C\x85 | Pinned \xE2\x9C\x85 | VBHash \xE2\x9C\x85]") != NULL);
-    pabld_format_module_prop_description(0, 1, 1, 1, 0, 0, NULL, NULL, desc, sizeof(desc));
+    pabld_format_module_prop_description(0, 1, 1, 1, 0, 0, 0, NULL, NULL, desc, sizeof(desc));
     assert(strstr(desc, "[Status: Baseline \xE2\x9C\x85 | Pinned \xE2\x9C\x85 | VBHash \xE2\x9A\xA0\xEF\xB8\x8F]") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 1, 0, NULL, NULL, desc, sizeof(desc));
+    assert(strstr(desc, "[Status: Baseline \xE2\x9C\x85 | Pinned \xE2\x9C\x85 | VBHash \xE2\x9C\x85 | Available FW \xE2\xAC\x86\xEF\xB8\x8F]") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 1, 0, NULL, "_b", desc, sizeof(desc));
+    assert(strstr(desc, "[Status: Baseline \xE2\x9C\x85 | Pinned \xE2\x9C\x85 | VBHash \xE2\x9C\x85 | Available FW \xE2\xAC\x86\xEF\xB8\x8F, migrated to _b, reboot ready]") != NULL);
+    pabld_format_module_prop_description(0, 1, 1, 1, 1, 1, 1, "boom", NULL, desc, sizeof(desc));
+    assert(strstr(desc, "[Status: ERROR \xE2\x9D\x8C, boom | Available FW \xE2\xAC\x86\xEF\xB8\x8F]") != NULL);
 
     {
         PABL_NO_AVB_VBH_STORE vst_mock;

@@ -60,7 +60,8 @@ int  pabld_eval_vbh_badge_ok(int active_slot, const char *migrated_slot_opt,
                              const void *vbh_store_opt, int store_state,
                              const char *live_digest, const char *live_verity);
 void pabld_format_module_prop_description(int slot, int has_pabl, int baseline_ok, int pinned_ok,
-                                          int vbh_ok, int has_err, const char *err_txt,
+                                          int vbh_ok, int fw_update_avail,
+                                          int has_err, const char *err_txt,
                                           const char *migrated_slot_opt,
                                           char *out_desc, size_t out_sz);
 int  pabld_rewrite_module_prop_description_file(const char *prop_path, const char *new_desc);

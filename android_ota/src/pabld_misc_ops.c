@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "pabld_misc_ops.h"
 #include "http_fetch.h"
+#include "pabld_baseline.h"
 #include "pabld_config.h"
 #include "pabld_util.h"
 
@@ -1474,6 +1475,9 @@ int pabld_cmd_update_hint_set(int argc, char **argv)
         fprintf(stderr, "update-hint-set write failed: %s\n", err);
         return 1;
     }
+    if (!misc_override) {
+        pabld_update_module_prop_description(NULL);
+    }
 
     pabld_log_msg("INFO", "Updated misc+0x2000 hint: pabl=%s (#%u), mod=%s (#%u), flags=0x%04x, dismissed=%u",
                   next.latest_pabl_ver_name, next.latest_pabl_ver_code,
@@ -1528,6 +1532,9 @@ int pabld_cmd_update_hint_dismiss(int argc, char **argv)
         fprintf(stderr, "update-hint-dismiss write failed: %s\n", err);
         return 1;
     }
+    if (!misc_override) {
+        pabld_update_module_prop_description(NULL);
+    }
     pabld_log_msg("INFO", "Dismissed misc+0x2000 PABL-FB update up to #%u", hint.dismissed_ver_code);
     printf("OK: dismissed PABL-FB update #%u\n", hint.dismissed_ver_code);
     return 0;
@@ -1548,6 +1555,9 @@ int pabld_cmd_update_hint_clear(int argc, char **argv)
     if (pabld_clear_misc_update_hint_path(misc_override, err, sizeof(err)) != 0) {
         fprintf(stderr, "update-hint-clear failed: %s\n", err);
         return 1;
+    }
+    if (!misc_override) {
+        pabld_update_module_prop_description(NULL);
     }
     pabld_log_msg("INFO", "Cleared misc+0x2000 update hint");
     printf("OK: cleared misc+0x2000 update hint\n");

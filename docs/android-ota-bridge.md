@@ -133,7 +133,7 @@ bash android_ota/build_module.sh
 
 常用运行日志、状态反馈与 CLI 管理：
 
-- 动态模块描述：`pabld` 会在安装、启动、`sync-vbh`/`capture-vbh`、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅ | VBHash ✅]`、`[Status: Baseline ✅ | Pinned ✅ | VBHash ⚠️]`、`[Status: Baseline ❌ | Pinned ✅ | VBHash ⚠️, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`；其中 `VBHash ✅` 要求 `misc+0x3000` 当前槽记录完整且 `chain_ok=1`、运行态 `ro.boot.vbmeta.digest` 与记录一致且 `ro.boot.veritymode` 匹配期望模式）。
+- 动态模块描述：`pabld` 会在安装、启动、`sync-vbh`/`capture-vbh`、`update-hint-*` 变更、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅ | VBHash ✅]`、`[Status: Baseline ✅ | Pinned ✅ | VBHash ✅ | Available FW ⬆️]`、`[Status: Baseline ✅ | Pinned ✅ | VBHash ⚠️]`、`[Status: Baseline ❌ | Pinned ✅ | VBHash ⚠️, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`；其中 `VBHash ✅` 要求 `misc+0x3000` 当前槽记录完整且 `chain_ok=1`、运行态 `ro.boot.vbmeta.digest` 与记录一致且 `ro.boot.veritymode` 匹配期望模式，`Available FW ⬆️` 在 `misc+0x2000` 存在未忽略且高于当前运行版本的 PABL-FB 固件更新提示时显示）。
 - 手动刷新与错误清理：可执行 `pabld update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabld clear-error`。
 - 启动与守护进程日志：`/data/adb/pabl_ota/logs/pabld.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`、`/data/adb/pabl_ota/logs/ksud_restore.log`
 - OTA 动态双槽 VBH 记录：`/data/adb/pabl_ota/work/noavb_vbh.bin`（与 `misc+0x3000` 的 `"PVH2"` 双槽记录一致；`pabld status` 会实时比对 `misc+0x3000` 与当前运行态 `ro.boot.vbmeta.{digest,size}` 及 `ro.boot.veritymode`）

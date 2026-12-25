@@ -56,6 +56,8 @@ DisplayLicenseTermsMenu (IN BOOLEAN FromFastbootMenu);
 EFI_STATUS
 RefreshLicenseTermsLanguage (IN OPTION_MENU_INFO *OptionMenuInfo);
 VOID
+ShowLicenseTermsPersistError (IN OPTION_MENU_INFO *OptionMenuInfo);
+VOID
 UpdateLicenseTermsCountdown (IN OPTION_MENU_INFO *OptionMenuInfo);
 BOOLEAN
 IsLicenseTermsDelayElapsed (VOID);

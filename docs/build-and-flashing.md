@@ -19,8 +19,7 @@
 │   │   ├── PakalaPkg/    # SM8750 平台包与 Device/<vendor>-<model>/ 设备目录
 │   │   └── QcomModulePkg/# Core（LinuxLoader / Fastboot UI / TrailingBoot）与 OemPlatformLib
 │   ├── Silicon/QC/Sm8750/
-│   ├── build_cfg/        # 上游 PostBuild.py 使用的 SoC 打包参数
-│   └── patches/          # 自动导出的 QcomModulePkg git diff 补丁
+│   └── build_cfg/        # 上游 PostBuild.py 使用的 SoC 打包参数
 ├── scripts/
 │   ├── setup_wsl_env.sh          # 初始化并校验锁定上游提交、NuGet 与 Python 3.11 依赖
 │   ├── requirements.lock.txt     # 锁定的 Python 3.11 依赖版本清单

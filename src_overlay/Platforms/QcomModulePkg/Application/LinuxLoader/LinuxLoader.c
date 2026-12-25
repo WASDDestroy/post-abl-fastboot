@@ -446,11 +446,17 @@ ConnectAllBlockDevices (VOID)
 }
 
 //
-// Stock Xiaomi ABL 302 runs a CN/GL software check on every boot. When the
-// check fails it writes a "boot-recovery" BCB whose recovery command carries
-// "--show_version_mismatch" and resets, which traps the device in a recovery
-// loop that ends on the HyperOS version-mismatch screen. Recognise that
-// marker, clear the bootloader message and continue as a normal Android boot.
+// Stock Xiaomi ABL 302 runs a CN/GL firmware consistency check, but the check
+// is not unconditional. On CN hardware (warsaw currently has no overseas
+// variant), with the bootloader locked and NO_AVB active, the global odm
+// fingerprint buffer can remain empty and ABL misclassifies that state as
+// cross-region firmware mixing. ABL then writes a "boot-recovery" BCB whose
+// recovery command carries "--show_version_mismatch" to misc and resets,
+// trapping the device in a recovery loop that ends on the HyperOS
+// version-mismatch screen. An unlocked bootloader does not trigger this path.
+// Recognise that marker, clear the bootloader message and continue as a normal
+// Android boot; this cleanup is required for the CN + locked BL + NO_AVB
+// configuration.
 //
 STATIC
 BOOLEAN
@@ -703,6 +709,13 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     DEBUG ((EFI_D_WARN,
             "LinuxLoader: ignoring StockABL version-mismatch recovery\n"));
     BootIntoRecovery = FALSE;
+    // RECOVERY_MODE cleared BootIntoFastboot in the switch above. Restore the
+    // normal Fastboot target so the license-accept path does not arm the
+    // watchdog as if this boot were heading to Android.
+    if (OneShotAction == POST_ABL_ONESHOT_NONE &&
+        GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_FASTBOOT) {
+      BootIntoFastboot = TRUE;
+    }
   }
 
   if (BootIntoRecovery && (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU)) {

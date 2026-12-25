@@ -927,7 +927,7 @@ DisplayLicenseTermsMenu (IN BOOLEAN FromFastbootMenu)
   DrawMenuInit ();
 
   OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
-  Status = RenderLicenseTermsScreen (OptionMenuInfo, LICENSE_TERMS_ACCEPT_OPT_IDX);
+  Status = RenderLicenseTermsScreen (OptionMenuInfo, LICENSE_TERMS_OPTION_NUM);
   if (Status != EFI_SUCCESS) {
     SetScreenLogTemporarySuppress (FALSE);
     DEBUG ((EFI_D_ERROR, "Unable to show license terms menu on screen: %r\n", Status));

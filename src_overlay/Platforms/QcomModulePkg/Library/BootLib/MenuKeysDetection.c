@@ -116,9 +116,6 @@ STATIC BOOLEAN mLicenseTermsDeclined = FALSE;
 STATIC BOOLEAN mScreenLogTempSuppressed = FALSE;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
-/* Secondary copy kept in the unused tail of the 4 MiB misc partition so a
- * wiped primary block can be recovered on the next boot. */
-#define POST_ABL_MISC_MIRROR_OFFSET 0x3F0000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
 #define POST_ABL_MISC_VERSION  1U
 #define POST_ABL_MISC_WRITE_ATTEMPTS 3U
@@ -464,42 +461,11 @@ ReadPostAblMiscCfg (
 
   Status = ReadMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
   if (EFI_ERROR (Status)) {
-    EFI_STATUS MirrorStatus;
-
-    DEBUG ((EFI_D_WARN,
-            "Post-ABL misc cfg primary at 0x%x unavailable (%r); trying mirror at 0x%x\n",
+    DEBUG ((EFI_D_ERROR,
+            "Post-ABL misc cfg at 0x%x unavailable (%r)\n",
             POST_ABL_MISC_OFFSET,
-            Status,
-            POST_ABL_MISC_MIRROR_OFFSET));
-    MirrorStatus = ReadMiscCfgAtOffset (BlkIo, POST_ABL_MISC_MIRROR_OFFSET, &Cfg);
-    if (EFI_ERROR (MirrorStatus)) {
-      DEBUG ((EFI_D_ERROR,
-              "Post-ABL misc cfg mirror at 0x%x unavailable (%r)\n",
-              POST_ABL_MISC_MIRROR_OFFSET,
-              MirrorStatus));
-      return Status;
-    }
-
-    DEBUG ((EFI_D_WARN,
-            "Post-ABL misc cfg recovered from mirror (terms=%u); repairing primary\n",
-            Cfg.LicenseTermsAccepted ? 1U : 0U));
-    /* Best-effort repair of the primary copy; the values parsed from the
-     * mirror are still used below even if the repair write fails. */
-    (VOID)WritePostAblMiscCfg ((Cfg.PrimaryBootEsp <= POST_ABL_PRIMARY_BOOT_ANDROID)
-                                   ? Cfg.PrimaryBootEsp
-                                   : POST_ABL_PRIMARY_BOOT_FASTBOOT,
-                               Cfg.OneShotAction,
-                               Cfg.DisableScreenLog == 0U,
-                               Cfg.RecordEarlyKlog != 0U,
-                               (Cfg.UiLanguage < PABL_UI_LANG_MAX)
-                                   ? Cfg.UiLanguage
-                                   : PABL_UI_LANG_EN,
-                               (Cfg.BootWdogMode <= POST_ABL_BOOT_WDOG_ON)
-                                   ? Cfg.BootWdogMode
-                                   : POST_ABL_BOOT_WDOG_DEFAULT,
-                               Cfg.Avb2Passthrough != 0U,
-                               Cfg.NoAvbOrangeMode != 0U,
-                               Cfg.LicenseTermsAccepted != 0U);
+            Status));
+    return Status;
   }
 
   if (OutPrimaryBootTarget != NULL) {
@@ -556,8 +522,6 @@ WritePostAblMiscCfg (
   )
 {
   EFI_STATUS            Status;
-  EFI_STATUS            PrimaryStatus;
-  EFI_STATUS            MirrorStatus;
   EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
   POST_ABL_MISC_CFG     Cfg;
   UINT8                 ClampedTarget;
@@ -597,27 +561,13 @@ WritePostAblMiscCfg (
     return Status;
   }
 
-  PrimaryStatus = WriteMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
-  MirrorStatus = WriteMiscCfgAtOffset (BlkIo, POST_ABL_MISC_MIRROR_OFFSET, &Cfg);
-  if (EFI_ERROR (PrimaryStatus) && EFI_ERROR (MirrorStatus)) {
+  Status = WriteMiscCfgAtOffset (BlkIo, POST_ABL_MISC_OFFSET, &Cfg);
+  if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
-            "WritePostAblMiscCfg: failed to persist cfg to misc+0x%x (%r) and mirror 0x%x (%r)\n",
+            "WritePostAblMiscCfg: write misc+0x%x failed: %r\n",
             POST_ABL_MISC_OFFSET,
-            PrimaryStatus,
-            POST_ABL_MISC_MIRROR_OFFSET,
-            MirrorStatus));
-    return PrimaryStatus;
-  }
-  if (EFI_ERROR (PrimaryStatus)) {
-    DEBUG ((EFI_D_ERROR,
-            "WritePostAblMiscCfg: primary write failed (%r); mirror 0x%x written, primary will be repaired from mirror at next boot\n",
-            PrimaryStatus,
-            POST_ABL_MISC_MIRROR_OFFSET));
-  } else if (EFI_ERROR (MirrorStatus)) {
-    DEBUG ((EFI_D_WARN,
-            "WritePostAblMiscCfg: mirror write failed (%r); primary cfg at misc+0x%x is current\n",
-            MirrorStatus,
-            POST_ABL_MISC_OFFSET));
+            Status));
+    return Status;
   }
 
   mPrimaryBootTargetCached = ClampedTarget;

@@ -18,7 +18,7 @@
 | `sm8750/lenovo-tb522` | Lenovo Legion Tab Y900 13"（TB522FU / mojito） | SM8750 | ✅ |
 | `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | ✅ |
 | `sm8750/xiaomi-dada` | Xiaomi 15（dada / O3） | SM8750 | ✅ |
-| `sm8750/xiaomi-warsaw` | Redmi K90 Ultra（warsaw / M332BF） | SM8750 | ⌛️ |
+| `sm8750/xiaomi-warsaw` | Redmi K90 Ultra（warsaw / M332BF） | SM8750 | ✅ |
 | `sm8475/xiaomi-mayfly` | Xiaomi 12S（mayfly / L3S，非 NO_AVB / AVB2 透传参考实现） | SM8475 | ✅ |
 | `sm8750/nubia-rm10` | Nubia RedMagic 10 Pro（NX789S） | SM8750 | / |
 
@@ -209,4 +209,3 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 
 - 当前仓库部分机型目录下暂存的原厂高通/OEM 闭源 DXE 驱动、硬件配置与分区表模板归高通及对应设备厂商所有，明确排除在本项目许可授权范围之外（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；
 - 本项目后续将逐步移除仓库内所有闭源 DXE 二进制文件，转为通过自动化脚本从用户本地持有的原厂固件包中自动提取并应用补丁。
-

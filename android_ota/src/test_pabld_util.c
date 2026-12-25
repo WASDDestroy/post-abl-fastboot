@@ -232,6 +232,54 @@ int main(void)
     pabld_cleanup_dir_files(nested);
     assert(access(kv_path, F_OK) != 0);
 
+    /* 8. Preinit fstab mountinfo parser + PABV misc+0x2200 running version detector */
+    {
+        const char *mi_loop =
+            "11021 10961 254:5 / /vendor ro,relatime master:13 - erofs /dev/block/dm-5 ro,seclabel\n"
+            "11022 11021 7:232 /fstab /vendor/etc/fstab.qcom ro,relatime master:14 - erofs /data/lb ro,seclabel\n";
+        int qcom_m = 0, def_m = 0, has_lmin = 0;
+        unsigned int lmin = 0;
+        assert(pabld_parse_preinit_fstab_mountinfo(mi_loop, &qcom_m, &def_m, &lmin, &has_lmin) == 1);
+        assert(qcom_m == 1 && def_m == 0 && has_lmin == 1 && lmin == 232U);
+
+        const char *mi_tmpfs =
+            "11021 10961 254:5 / /vendor ro,relatime - erofs /dev/block/dm-5 ro\n"
+            "11023 11021 0:26 /fstab.raw /vendor/etc/fstab.default ro,relatime - tmpfs tmpfs ro\n";
+        assert(pabld_parse_preinit_fstab_mountinfo(mi_tmpfs, &qcom_m, &def_m, &lmin, &has_lmin) == 1);
+        assert(qcom_m == 0 && def_m == 1 && has_lmin == 0);
+
+        const char *mi_clean =
+            "10961 10960 254:2 / / ro,relatime - erofs /dev/block/dm-2 ro\n"
+            "11021 10961 254:5 / /vendor ro,relatime - erofs /dev/block/dm-5 ro\n";
+        assert(pabld_parse_preinit_fstab_mountinfo(mi_clean, &qcom_m, &def_m, &lmin, &has_lmin) == 0);
+        assert(qcom_m == 0 && def_m == 0 && has_lmin == 0);
+
+        char misc_sim[PATH_MAX];
+        snprintf(misc_sim, sizeof(misc_sim), "%s/misc_sim.img", td);
+        int mfd = open(misc_sim, O_RDWR | O_CREAT | O_TRUNC, 0600);
+        assert(mfd >= 0);
+        assert(ftruncate(mfd, 16384) == 0);
+        pabl_boot_ver_stamp_t vst;
+        memset(&vst, 0, sizeof(vst));
+        vst.magic = PABL_VER_MISC_MAGIC;
+        vst.struct_version = PABL_VER_MISC_VERSION;
+        vst.flags = PABL_VER_FLAG_VALID;
+        vst.ver_code = 198U;
+        vst.boot_slot = PABL_VER_SLOT_NONE;
+        snprintf(vst.ver_name, sizeof(vst.ver_name), "v2.2.0");
+        vst.crc32 = pabl_crc32_update(0U, &vst, offsetof(pabl_boot_ver_stamp_t, crc32));
+        assert(pwrite(mfd, &vst, sizeof(vst), (off_t)PABL_VER_MISC_OFFSET) == (ssize_t)sizeof(vst));
+        close(mfd);
+
+        setenv("PABL_MISC_DEV_OVERRIDE", misc_sim, 1);
+        uint32_t det_code = 0;
+        char det_name[64] = {0};
+        pabld_detect_running_pabl_version(&det_code, det_name, sizeof(det_name));
+        unsetenv("PABL_MISC_DEV_OVERRIDE");
+        assert(det_code == 198U);
+        assert(strcmp(det_name, "v2.2.0") == 0);
+    }
+
     rm_rf_simple(td);
     printf("test_pabld_util: ALL PASSED\n");
     return 0;

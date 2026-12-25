@@ -148,6 +148,11 @@ static int attach_loop_device(const char *backing_path, int readonly, const char
     int lfd = -1;
     int attached = 0;
 
+    /* Label loop backing file as stock media_rw_data_file so kernel loop kworker
+     * (u:r:kernel:s0) uses built-in AOSP file permissions without adb_data_file sepolicy rules. */
+    (void)lsetxattr(backing_path, "security.selinux", SELINUX_CTX_LOOP_BACKING,
+                    strlen(SELINUX_CTX_LOOP_BACKING) + 1, 0);
+
     for (int attempt = 0; attempt < 8; attempt++) {
         int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
         if (ctl < 0) {

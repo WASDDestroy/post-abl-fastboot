@@ -3388,7 +3388,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
       AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
                             (CONST CHAR8 *)BootconfigAddr,
                             BootParamlistPtr->VendorBootconfigSize,
-                            Info->BootIntoRecovery);
+                            TRUE);
 
       if (Info->MultiSlotBoot) {
         CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -3464,6 +3464,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
                                         FALSE);
 
           if (HaveVbhInfo && (DigestLen == 32U || DigestLen == 64U)) {
+            STATIC CONST CHAR8 HexLower[16] = "0123456789abcdef";
             CHAR8 SizeLine[64];
             CHAR8 DigestLine[192];
             UINTN CurPos;
@@ -3479,10 +3480,10 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             for (UINTN Idx = 0;
                  Idx < (UINTN)DigestLen && (CurPos + 3U) <= sizeof (DigestLine);
                  Idx++) {
-              AsciiSPrint (DigestLine + CurPos, sizeof (DigestLine) - CurPos,
-                           "%02x", CmdlineDigest[Idx]);
-              CurPos += 2U;
+              DigestLine[CurPos++] = HexLower[(CmdlineDigest[Idx] >> 4) & 0x0FU];
+              DigestLine[CurPos++] = HexLower[CmdlineDigest[Idx] & 0x0FU];
             }
+            DigestLine[CurPos] = '\0';
             AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
                                           DigestLine, AsciiStrLen (DigestLine),
                                           FALSE);
@@ -3492,7 +3493,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
 
       AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
                             mStockAblBootConfig, mStockAblBootConfigLen,
-                            Info->BootIntoRecovery);
+                            TRUE);
 
       if (!Info->BootIntoRecovery) {
         CONST CHAR8 *ForceNormal = "androidboot.force_normal_boot=1";
@@ -4337,6 +4338,8 @@ BootLinux (BootInfo *Info)
             (UINT64)(UINTN)StackBase));
     DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
             GetTimerCountms ()));
+    (VOID)RecordPostAblBootVersionStamp (Recovery,
+                                         PartitionHasMultiSlot ((CONST CHAR16 *)L"boot"));
     BootStatsSetTimeStamp (BS_BL_END);
     RestoreBootLogoBitBuffer ();
     if (!Recovery) {

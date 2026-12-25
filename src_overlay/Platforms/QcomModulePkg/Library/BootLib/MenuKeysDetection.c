@@ -139,6 +139,8 @@ typedef struct {
 STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
 STATIC_ASSERT (sizeof (PABL_UPDATE_HINT) == 128, "PABL_UPDATE_HINT size mismatch");
 STATIC_ASSERT (OFFSET_OF (PABL_UPDATE_HINT, Crc32) == 124, "PABL_UPDATE_HINT Crc32 offset mismatch");
+STATIC_ASSERT (sizeof (PABL_BOOT_VER_STAMP) == 64, "PABL_BOOT_VER_STAMP size mismatch");
+STATIC_ASSERT (OFFSET_OF (PABL_BOOT_VER_STAMP, Crc32) == 60, "PABL_BOOT_VER_STAMP Crc32 offset mismatch");
 
 STATIC EFI_STATUS
 WritePostAblMiscCfg (
@@ -1279,6 +1281,121 @@ ReadPostAblRtcAnchor (
 
   CopyMem (OutAnchor, &Anchor, sizeof (Anchor));
   return EFI_SUCCESS;
+}
+
+EFI_STATUS
+RecordPostAblBootVersionStamp (
+  IN BOOLEAN BootIntoRecovery,
+  IN BOOLEAN MultiSlotBoot
+  )
+{
+  EFI_STATUS             Status;
+  EFI_BLOCK_IO_PROTOCOL  *BlkIo = NULL;
+  UINT32                 BlockSize;
+  EFI_LBA                Lba;
+  UINTN                  OffsetInBlock;
+  UINT8                  *Buf = NULL;
+  UINT8                  *VerifyBuf = NULL;
+  PABL_BOOT_VER_STAMP    Stamp;
+  UINT32                 Attempt;
+  UINT8                  BootSlot = PABL_VER_SLOT_NONE;
+
+  if (MultiSlotBoot) {
+    Slot CurSlot = GetCurrentSlotSuffix ();
+    if (StrCmp (CurSlot.Suffix, L"_a") == 0) {
+      BootSlot = 0U;
+    } else if (StrCmp (CurSlot.Suffix, L"_b") == 0) {
+      BootSlot = 1U;
+    }
+  }
+
+  ZeroMem (&Stamp, sizeof (Stamp));
+  Stamp.Magic = PABL_VER_MISC_MAGIC;
+  Stamp.StructVersion = PABL_VER_MISC_VERSION;
+  Stamp.Flags = PABL_VER_FLAG_VALID |
+                (BootIntoRecovery ? PABL_VER_FLAG_RECOVERY : 0U);
+  Stamp.VerCode = PABL_FB_VERSION_CODE;
+  Stamp.BootSlot = BootSlot;
+  AsciiStrnCpyS (Stamp.VerName,
+                 sizeof (Stamp.VerName),
+                 PABL_FB_VERSION_NAME,
+                 sizeof (Stamp.VerName) - 1U);
+  SanitizeAsciiString (Stamp.VerName, sizeof (Stamp.VerName));
+
+  Status = gBS->CalculateCrc32 (&Stamp,
+                                OFFSET_OF (PABL_BOOT_VER_STAMP, Crc32),
+                                &Stamp.Crc32);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = LocateMiscPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  if (BlockSize == 0U) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+  Lba = PABL_VER_MISC_OFFSET / BlockSize;
+  OffsetInBlock = PABL_VER_MISC_OFFSET % BlockSize;
+  if (OffsetInBlock + sizeof (Stamp) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (!EFI_ERROR (Status) &&
+      CompareMem (Buf + OffsetInBlock, &Stamp, sizeof (Stamp)) == 0) {
+    FreePool (Buf);
+    return EFI_SUCCESS;
+  }
+  if (EFI_ERROR (Status)) {
+    ZeroMem (Buf, BlockSize);
+  }
+
+  VerifyBuf = AllocateZeroPool (BlockSize);
+  if (VerifyBuf == NULL) {
+    FreePool (Buf);
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  CopyMem (Buf + OffsetInBlock, &Stamp, sizeof (Stamp));
+  for (Attempt = 0U; Attempt < POST_ABL_MISC_WRITE_ATTEMPTS; Attempt++) {
+    Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+    if (BlkIo->FlushBlocks != NULL) {
+      Status = BlkIo->FlushBlocks (BlkIo);
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+    }
+    Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, VerifyBuf);
+    if (!EFI_ERROR (Status) &&
+        CompareMem (VerifyBuf + OffsetInBlock, &Stamp, sizeof (Stamp)) == 0) {
+      DEBUG ((EFI_D_WARN,
+              "Post-ABL boot version stamp updated at misc+0x%x (ver=%a #%u slot=%u)\n",
+              PABL_VER_MISC_OFFSET,
+              Stamp.VerName,
+              Stamp.VerCode,
+              (UINT32)Stamp.BootSlot));
+      FreePool (VerifyBuf);
+      FreePool (Buf);
+      return EFI_SUCCESS;
+    }
+  }
+
+  FreePool (VerifyBuf);
+  FreePool (Buf);
+  return EFI_DEVICE_ERROR;
 }
 
 BOOLEAN

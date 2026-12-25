@@ -84,9 +84,9 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - `+0x58`（36 B）：`Reserved`
   - `+0x7C`（4 B）：`Crc32`（对前 124 字节计算的 IEEE CRC32）
 - 版本号与版本名生成规则：版本名读取仓库根目录 `VERSION`（强制匹配 `vx.y.z[-rc1|-rc2|-dev|-beta]`），整数版本号取线性提交计数 `git rev-list --count HEAD`（要求完整仓库历史，禁止浅克隆或 squash merge），由 `scripts/build_pakala.sh` 写入 `FastbootVersionInfo.h`。
-- 跨层版本透传：
-  - `UpdateCmdLine.c` 在引导内核时注入 `androidboot.pabl_fb.ver_code=<u32>` 与 `androidboot.pabl_fb.ver_name=<str>`（v4+ 写入 bootconfig，兼容 StockABL 透传合并；v0–v3 写入 cmdline）。
-  - Fastboot 模式发布只读变量 `pabl-fb-version` 与 `pabl-fb-version-code`，并在检测到有效更新时于 Fastboot 菜单 `PABL-FB Version -` 行以黄色追加 `[Update: <ver> (#<code>)]`。
+- 跨层版本透传（零 `ro.boot.*` 暴露）：
+  - 为避免向全局可读的 `bootloader_prop`（`ro.boot.*`）暴露非原厂引导器特征，固件不再向 `bootconfig` 或 `cmdline` 注入 `androidboot.pabl_fb.*` 参数，而是由 `BootLinux()` 在退出 UEFI Boot Services 前按需在 `misc` 偏移 `0x2200`（与 `+0x2000` 更新提示及 `+0x2100` 时间锚点共享同一 4 KiB 扇区且互不覆盖）记录 64 字节 `PABL_BOOT_VER_STAMP`（魔数 `'PABV'` / `0x56424150`、版本 `1`、`Flags`、`VerCode`、`BootSlot`、`VerName[32]` 与 IEEE CRC32；当扇区内既有记录与本次启动完全一致时跳过写盘以消除闪存磨损）。Android 侧 `pabld` 直接从 `misc+0x2200` 读取当前运行版本（仅在旧版固件上回退读取 `ro.boot.pabl_fb.*`）。
+  - Fastboot 模式继续发布只读变量 `pabl-fb-version` 与 `pabl-fb-version-code`，并在检测到有效更新时于 Fastboot 菜单 `PABL-FB Version -` 行以黄色追加 `[Update: <ver> (#<code>)]`。
 - 开机启动画面居中提示横幅：
   - 早期运行提示横幅：进入 `LinuxLoaderEntry()` 后在 `ConsumePostAblOneShotAndInitCfg()` 加载界面语言并备份原厂开机 Logo 后立即调用 `DisplayBootExecutingOverlay()`（以及在从 Fastboot 菜单引导 Android / Recovery 前），在屏幕底部约 76% 高度（`PABL_FB_UPDATE_BANNER_Y_PCT = 76U`）居中绘制白色提示 `PABL-FB Executing - Press Power + Vol- to force reset if the screen freezes for 30s+`（支持随 `UiLanguage` 切换为简体中文；当文本超过竖屏单行宽度或包含 `\n` 时，`DrawCenteredBootBanner()` 自动按词与中文标点分多行居中绘制）。
   - 内核交接清理与更新提示横幅：`BootLinux()` 在调用 `ShutdownUefiBootServices()` 移交控制权给 Linux 内核前，先调用 `RestoreBootLogoBitBuffer()` 恢复纯净原厂开机 Logo 以停止显示运行提示横幅并清除屏幕日志；若为非 Recovery 启动且 `ReadPostAblUpdateHint()` 校验通过、`PABL_UPD_FLAG_ENABLED` 置位且 `LatestPablVerCode > PABL_FB_VERSION_CODE` 且 `DismissedVerCode < LatestPablVerCode`，再调用 `DisplayBootUpdateHintOverlay()` 于同一位置居中绘制黄色更新提示 `PABL-FB update available: <ver> (#<code>)`，随后调用 `FreeBootLogoBltBuffer()` 释放备份缓冲。

@@ -71,6 +71,13 @@ typedef enum {
 #define PABL_RTC_MIN_TZ_OFFSET_SEC      (-43200)
 #define PABL_RTC_MAX_TZ_OFFSET_SEC      50400
 
+#define PABL_VER_MISC_OFFSET            0x2200U
+#define PABL_VER_MISC_MAGIC             0x56424150U /* 'PABV' */
+#define PABL_VER_MISC_VERSION           1U
+#define PABL_VER_FLAG_VALID             0x0001U
+#define PABL_VER_FLAG_RECOVERY          0x0002U
+#define PABL_VER_SLOT_NONE              0xFFU
+
 #pragma pack(1)
 typedef struct {
   UINT32 Magic;
@@ -96,6 +103,18 @@ typedef struct {
   UINT8  Reserved[36];
   UINT32 Crc32;
 } PABL_RTC_ANCHOR;
+
+typedef struct {
+  UINT32 Magic;
+  UINT16 StructVersion;
+  UINT16 Flags;
+  UINT32 VerCode;
+  UINT8  BootSlot;
+  UINT8  Reserved0[3];
+  CHAR8  VerName[32];
+  UINT8  Reserved[12];
+  UINT32 Crc32;
+} PABL_BOOT_VER_STAMP;
 #pragma pack()
 
 VOID DisplayFastbootMenu (VOID);
@@ -158,6 +177,8 @@ EFI_STATUS RebootToAndroid (VOID);
 EFI_STATUS RebootToEsp (VOID);
 EFI_STATUS ReadPostAblUpdateHint (OUT PABL_UPDATE_HINT *OutHint);
 EFI_STATUS ReadPostAblRtcAnchor (OUT PABL_RTC_ANCHOR *OutAnchor);
+EFI_STATUS RecordPostAblBootVersionStamp (IN BOOLEAN BootIntoRecovery,
+                                          IN BOOLEAN MultiSlotBoot);
 BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,
                                     IN UINTN OutVerNameSize,
                                     OUT UINT32 *OutVerCode OPTIONAL);

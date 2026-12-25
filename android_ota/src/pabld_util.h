@@ -51,6 +51,12 @@ int  pabld_parse_proc_kv_token(const char *buf, const char *key_bc, const char *
 int  pabld_detect_active_slot(void);
 void pabld_get_build_fingerprint(char *out, size_t out_sz);
 void pabld_detect_running_pabl_version(uint32_t *out_code, char *out_name, size_t name_sz);
+int  pabld_parse_preinit_fstab_mountinfo(const char *mountinfo_txt,
+                                         int *out_fstab_qcom_mounted,
+                                         int *out_fstab_default_mounted,
+                                         unsigned int *out_loop_minor,
+                                         int *out_has_loop_minor);
+int  pabld_cleanup_preinit_fstab_mounts(void);
 void pabld_read_module_prop_meta(char *out_ver, size_t ver_sz,
                                  uint32_t *out_ver_code,
                                  char *out_update_json, size_t uj_sz);

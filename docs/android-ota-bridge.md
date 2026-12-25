@@ -34,7 +34,7 @@
 
 ### 1. 免元模块瞬态注入、私有命名空间与影子块设备
 
-1. 在 `post-fs-data.sh` 阶段，脚本创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabld` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
+1. 在 `post-fs-data.sh` 阶段，脚本首先调用 `pabld cleanup-preinit-mounts` 清理二阶段 `mount_all` 完成后不再需要的 `/vendor/etc/fstab.qcom`（及 `fstab.default`）预初始化回环绑定挂载并回收 `loop29` 节点（守护进程启动与 `hotinstall.sh` 亦会幂等执行），使 `zygote` 及后续应用命名空间的 `/proc/self/mountinfo` 恢复纯净原厂状态；随后创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabld` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。影子回环后备文件在绑定 `LOOP_SET_FD` 前自动标记为 AOSP 原厂 `u:object_r:media_rw_data_file:s0`，直接复用原厂内核 `kworker` 读写权限，`sepolicy.rule` 仅保留 `update_engine` 私有命名空间通信与 `tmpfs` 关联最小规则（零自定义类型、零 `kernel`/`vold`/`init`/`adb_data_file` 规则）。
 2. `pabld` 启动后准备本地影子设备（基于 `/dev/loop-control`，4096 字节块大小、匹配原厂 SELinux 标签）：
    - GPT 洞可读写 loop 设备（仅在 `gpt_holes > 0` 时启用，例如 TB522 的 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：通过活动槽锚点分区（`vbmeta_b`、`boot_a`、`boot_b`、`abl_a`、`abl_b`）在 sysfs 中动态解析共同所属的 LUN4 整盘块设备，并在校验 GPT 头、可用 LBA 范围与配置的洞不与现有分区重叠后，从对应物理 LBA 预读内容做初始种子并记录初始 SHA-256；其余未配置洞表的机型自动跳过此步。
    - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；当配置了 `pinned_partitions`（默认 `abl,xbl`，可自选加入 `recovery` 等 A/B 分区）时，逐分区独立校验对应基线并仅对通过校验的分区挂出只读影子（自动继承物理分区 SELinux 上下文，导入或回填小于分区尺寸的第三方镜像时自动补零对齐）；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，同步挂出 `init_boot_<active>` 只读影子（缺失且启用 `ksud_restore_init_boot=1` 时自动通过 `ksud boot-restore` 无损导出至影子文件而不触碰物理分区），避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
@@ -148,7 +148,7 @@ bash android_ota/build_module.sh
 - WebUI 功能（KernelSU 管理器内打开）：
   - 设备识别与防跨机型误刷：启动时通过单次 `pabld webui-init --json` 合并获取状态与策略配置（减少 `ksu.exec()` 串行排队，并对 mtime 有效的 `.sha256` 侧车缓存免重算；若旧版守护进程尚未支持则自动回退至分步读取），从 `effective_device`、`device_model` 与 `gpt_hole_count` 识别机型；当远端 `update.json` 携带 `"devices"` 映射时，WebUI 按设备标识与 `aliases` 精确匹配对应机型条目，若无匹配项则主动拦截在线刷入按钮并提示不匹配。
   - 支持多语言国际化与实时语言切换：由 `webroot/i18n.js` 按需加载拆分在 `webroot/locales/` 下的独立语言包（`en.js`、`zh-CN.js`），启动时按 `?lang=`、已保存偏好与浏览器语言自动选择默认语言，并支持通过页面右上角语言选择器实时切换及 `localStorage` 持久化。
-  - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（来自 `ro.boot.pabl_fb.ver_code` / `ro.boot.pabl_fb.ver_name`，或 `/proc/bootconfig` / `/proc/cmdline`）、当前 `Primary Boot OS`（`misc+0x1000`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
+  - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（优先读取 `misc+0x2200` 处的 `'PABV'` 运行版本戳，同时向后兼容旧版固件的 `ro.boot.pabl_fb.*` / `/proc/bootconfig` / `/proc/cmdline`）、当前 `Primary Boot OS`（`misc+0x1000`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
   - 提供一键 `Reboot to PABL-FB` 按钮（当活动槽位宿主有效 PABL-FB 时可用）：向 `misc+0x1000` 写入一次性停留菜单标志（`OneShotAction = 1`），保留用户原有的 `Primary Boot OS`、屏幕日志与早期内核日志设置不变，并立即重启进入 PABL-FB 菜单。
   - 支持在界面编辑并保存 `update_manifest_url`（默认指向仓库 `main` 分支 `update.json`），优先通过 WebView `fetch()` 拉取远端清单并在失败时自动回退至 `pabld fetch-url --stdout`（绕过自定义更新源的 CORS 限制），比对模块与 PABL-FB 更新并将结果写入 `misc+0x2000`（`PABL_UPDATE_HINT`）。
   - 支持在系统内直接就地刷入 PABL-FB 前段（自动探测并刷入所有包含有效 PABL-FB 魔数的 `boot_a`/`boot_b` 槽位，先写非活动槽再写活动槽，严格保留 `0x7FF000` `PABT` 元数据与尾随 Android 内核，并在完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 及 `.sha256`）：

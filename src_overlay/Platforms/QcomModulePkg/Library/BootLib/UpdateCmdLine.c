@@ -81,13 +81,6 @@
 #include <Library/PartialGoods.h>
 
 #include "AutoGen.h"
-#include "FastbootVersionInfo.h"
-#ifndef PABL_FB_VERSION_CODE_STR
-#define PABL_FB_VERSION_CODE_STR "0"
-#endif
-#ifndef PABL_FB_VERSION_NAME
-#define PABL_FB_VERSION_NAME "v0.0.0-dev"
-#endif
 #include "DeviceInfo.h"
 #include "UpdateCmdLine.h"
 #include "Recovery.h"
@@ -134,15 +127,6 @@ typedef struct {
   UINT32 *BootConfigLen;
 } OEM_BOOT_PARAM_CTX;
 
-typedef struct {
-  CONST CHAR8 *Key;
-  CONST CHAR8 *Val;
-} PABL_STATIC_BOOT_PARAM;
-
-STATIC CONST PABL_STATIC_BOOT_PARAM mPablStaticBootParams[] = {
-    {" androidboot.pabl_fb.ver_code=", PABL_FB_VERSION_CODE_STR},
-    {" androidboot.pabl_fb.ver_name=", PABL_FB_VERSION_NAME},
-};
 STATIC CONST CHAR8 *AndroidBootMode = " androidboot.mode=";
 STATIC CONST CHAR8 *LogLevel = " quite";
 STATIC CONST CHAR8 *BatteryChgPause = " androidboot.mode=charger";
@@ -849,16 +833,6 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
         AsciiStrCatS (Dst, MaxCmdLineLen, Val);
       }
     }
-
-    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
-      CONST CHAR8 *Key = mPablStaticBootParams[i].Key;
-      CONST CHAR8 *Val = mPablStaticBootParams[i].Val;
-      if ((Val[0] != '\0') &&
-          (AsciiStrLen (Dst) + AsciiStrLen (Key) + AsciiStrLen (Val) < MaxCmdLineLen)) {
-        AsciiStrCatS (Dst, MaxCmdLineLen, Key);
-        AsciiStrCatS (Dst, MaxCmdLineLen, Val);
-      }
-    }
   }
   if (Param->FfbmStr &&
       (Param->FfbmStr[0] != '\0')) {
@@ -1518,7 +1492,6 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
 
   {
     OEM_BOOT_PARAM_CTX OemCtx;
-    UINTN i;
 
     ZeroMem (mOemBootParams, sizeof (mOemBootParams));
     mOemBootParamCount = 0;
@@ -1526,14 +1499,6 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
     OemCtx.CmdLineLen = &CmdLineLen;
     OemCtx.BootConfigLen = &BootConfigLen;
     OemPlatformAppendBootParams (GetOemBootOps (), CollectOemBootParam, &OemCtx);
-
-    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
-      AddExtraBootParam (mPablStaticBootParams[i].Key,
-                         mPablStaticBootParams[i].Val,
-                         HeaderVersion,
-                         &CmdLineLen,
-                         &BootConfigLen);
-    }
   }
 
   /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is

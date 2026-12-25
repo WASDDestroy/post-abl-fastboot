@@ -1206,6 +1206,7 @@ int pabld_run_daemon(int argc, char **argv)
 
     (void)chdir("/");
     pabld_ensure_dirs();
+    (void)pabld_cleanup_preinit_fstab_mounts();
     pabld_load_config();
     int active_slot = pabld_detect_active_slot();
     if (active_slot < 0) {

@@ -6,13 +6,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <linux/fs.h>
+#include <linux/loop.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #ifdef __ANDROID__
@@ -493,12 +495,115 @@ void pabld_get_build_fingerprint(char *out, size_t out_sz)
     snprintf(out, out_sz, "%s", *t ? t : "unknown");
 }
 
+static int active_boot_part_hosts_pabl_fast(int active_slot)
+{
+    if (active_slot < 0 || active_slot > 1) {
+        return 1;
+    }
+    char boot_name[32];
+    char boot_dev[PATH_MAX];
+    snprintf(boot_name, sizeof(boot_name), "boot%s", pabld_slot_suffix(active_slot));
+    if (pabld_resolve_real_part_dev(boot_name, boot_dev, sizeof(boot_dev)) != 0) {
+        return 1;
+    }
+    int fd = open(boot_dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return 1;
+    }
+
+    pabl_trailing_boot_meta_t meta;
+    if (pread(fd, &meta, sizeof(meta), (off_t)PABL_BOOT_META_OFFSET) == (ssize_t)sizeof(meta) &&
+        meta.magic == PABL_TRAILING_BOOT_MAGIC &&
+        meta.version == PABL_TRAILING_BOOT_VERSION &&
+        meta.header_size == sizeof(pabl_trailing_boot_meta_t)) {
+        uint32_t crc = pabl_crc32_update(0U, &meta, offsetof(pabl_trailing_boot_meta_t, meta_crc32));
+        if (crc == meta.meta_crc32) {
+            close(fd);
+            return 1;
+        }
+    }
+
+    /* Standalone PABL-FB front boot image (without trailing Android kernel):
+     * check ANDROID! header + ARM64 BootShim/MZ-PE signature at first kernel page (0x1000). */
+    uint8_t hdr[8192];
+    ssize_t hn = pread(fd, hdr, sizeof(hdr), 0);
+    close(fd);
+    if (hn >= 0x1040 && memcmp(hdr, "ANDROID!", 8) == 0) {
+        /* PABL-FB v4 boot image always has ramdisk_size == 0 at offset 12 and
+         * UEFI FD / BootShim at page offset 0x1000 (unlike GKI kernel 'ARM\x64' with large kernel_size). */
+        uint32_t ksz = 0, rsz = 0;
+        memcpy(&ksz, hdr + 8, 4);
+        memcpy(&rsz, hdr + 12, 4);
+        if (rsz == 0U && ksz > 0U && ksz <= PABL_BOOT_RESERVED_SIZE) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int read_misc_boot_ver_stamp(int active_slot, uint32_t *out_code, char *out_name, size_t name_sz)
+{
+    const char *override_path = getenv("PABL_MISC_DEV_OVERRIDE");
+    char misc_path[PATH_MAX];
+    if (override_path && override_path[0]) {
+        snprintf(misc_path, sizeof(misc_path), "%s", override_path);
+    } else if (pabld_resolve_real_part_dev("misc", misc_path, sizeof(misc_path)) != 0) {
+        return -1;
+    }
+
+    int fd = open(misc_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+    pabl_boot_ver_stamp_t st;
+    ssize_t n = pread(fd, &st, sizeof(st), (off_t)PABL_VER_MISC_OFFSET);
+    close(fd);
+    if (n != (ssize_t)sizeof(st)) {
+        return -1;
+    }
+    if (st.magic != PABL_VER_MISC_MAGIC ||
+        st.struct_version != PABL_VER_MISC_VERSION ||
+        (st.flags & PABL_VER_FLAG_VALID) == 0U) {
+        return -1;
+    }
+    uint32_t crc = pabl_crc32_update(0U, &st, offsetof(pabl_boot_ver_stamp_t, crc32));
+    if (crc != st.crc32) {
+        return -1;
+    }
+    if (active_slot >= 0 &&
+        st.boot_slot != PABL_VER_SLOT_NONE &&
+        (int)st.boot_slot != active_slot) {
+        return -1;
+    }
+    if ((!override_path || !override_path[0]) &&
+        !active_boot_part_hosts_pabl_fast(active_slot)) {
+        return -1;
+    }
+
+    st.ver_name[sizeof(st.ver_name) - 1U] = '\0';
+    for (size_t i = 0; i < sizeof(st.ver_name) && st.ver_name[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)st.ver_name[i];
+        if (c < 0x20U || c > 0x7EU) {
+            st.ver_name[i] = '\0';
+            break;
+        }
+    }
+
+    if (out_code) *out_code = st.ver_code;
+    if (out_name && name_sz > 0) {
+        snprintf(out_name, name_sz, "%s", st.ver_name[0] ? st.ver_name : "unknown");
+    }
+    return 0;
+}
+
 void pabld_detect_running_pabl_version(uint32_t *out_code, char *out_name, size_t name_sz)
 {
     uint32_t code = 0;
     char code_buf[64] = {0};
     char name_buf[64] = {0};
 
+    /* 1. Legacy fallback for pre-stealth PABL-FB firmware (<= v2.1.0 / #197) that
+     * still exported androidboot.pabl_fb.ver_* via bootconfig/cmdline. */
     pabld_read_android_prop_or_fallback("ro.boot.pabl_fb.ver_code", code_buf, sizeof(code_buf));
     pabld_read_android_prop_or_fallback("ro.boot.pabl_fb.ver_name", name_buf, sizeof(name_buf));
 
@@ -532,10 +637,195 @@ void pabld_detect_running_pabl_version(uint32_t *out_code, char *out_name, size_
             code = (uint32_t)v;
         }
     }
+
+    /* 2. Primary stealth path: read PABV boot version stamp at misc+0x2200. */
+    if (code == 0U && !name_buf[0]) {
+        int active_slot = pabld_detect_active_slot();
+        uint32_t st_code = 0U;
+        char st_name[64] = {0};
+        if (read_misc_boot_ver_stamp(active_slot, &st_code, st_name, sizeof(st_name)) == 0) {
+            code = st_code;
+            snprintf(name_buf, sizeof(name_buf), "%s", st_name);
+        }
+    }
+
     if (out_code) *out_code = code;
     if (out_name && name_sz > 0) {
         snprintf(out_name, name_sz, "%s", name_buf[0] ? name_buf : "unknown");
     }
+}
+
+int pabld_parse_preinit_fstab_mountinfo(const char *mountinfo_txt,
+                                        int *out_fstab_qcom_mounted,
+                                        int *out_fstab_default_mounted,
+                                        unsigned int *out_loop_minor,
+                                        int *out_has_loop_minor)
+{
+    if (out_fstab_qcom_mounted) *out_fstab_qcom_mounted = 0;
+    if (out_fstab_default_mounted) *out_fstab_default_mounted = 0;
+    if (out_loop_minor) *out_loop_minor = 0U;
+    if (out_has_loop_minor) *out_has_loop_minor = 0;
+    if (!mountinfo_txt) return -1;
+
+    int found = 0;
+    const char *p = mountinfo_txt;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        if (len > 0 && len < 2048) {
+            char line[2048];
+            memcpy(line, p, len);
+            line[len] = '\0';
+
+            unsigned int mnt_id = 0, parent_id = 0, maj = 0, min = 0;
+            char root[256] = {0};
+            char target[256] = {0};
+            int consumed = 0;
+            if (sscanf(line, "%u %u %u:%u %255s %255s %n",
+                       &mnt_id, &parent_id, &maj, &min, root, target, &consumed) >= 6) {
+                int is_qcom = (strcmp(target, "/vendor/etc/fstab.qcom") == 0);
+                int is_def = (strcmp(target, "/vendor/etc/fstab.default") == 0);
+                if (is_qcom || is_def) {
+                    const char *sep = strstr(line + consumed, " - ");
+                    char fstype[64] = {0};
+                    char src[256] = {0};
+                    if (sep) {
+                        (void)sscanf(sep + 3, "%63s %255s", fstype, src);
+                    }
+                    int is_preinit_loop = (maj == 7U);
+                    int is_preinit_tmpfs = (strcmp(fstype, "tmpfs") == 0 &&
+                                            (strcmp(root, "/fstab.raw") == 0 ||
+                                             strncmp(src, "tmpfs", 5) == 0));
+                    if (is_preinit_loop || is_preinit_tmpfs) {
+                        if (is_qcom && out_fstab_qcom_mounted) *out_fstab_qcom_mounted = 1;
+                        if (is_def && out_fstab_default_mounted) *out_fstab_default_mounted = 1;
+                        if (is_preinit_loop) {
+                            if (out_loop_minor) *out_loop_minor = min;
+                            if (out_has_loop_minor) *out_has_loop_minor = 1;
+                        }
+                        found++;
+                    }
+                }
+            }
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+    return found;
+}
+
+static int resolve_loop_nr_from_minor(unsigned int minor)
+{
+    char sys_link[128];
+    char target[256];
+    snprintf(sys_link, sizeof(sys_link), "/sys/dev/block/7:%u", minor);
+    ssize_t rn = readlink(sys_link, target, sizeof(target) - 1);
+    if (rn > 0) {
+        target[rn] = '\0';
+        const char *base = strrchr(target, '/');
+        base = base ? (base + 1) : target;
+        if (strncmp(base, "loop", 4) == 0 && isdigit((unsigned char)base[4])) {
+            return atoi(base + 4);
+        }
+    }
+    return -1;
+}
+
+int pabld_cleanup_preinit_fstab_mounts(void)
+{
+    FILE *fp = fopen("/proc/self/mountinfo", "r");
+    if (!fp) {
+        return 0;
+    }
+    size_t cap = 65536;
+    char *buf = (char *)malloc(cap);
+    if (!buf) {
+        fclose(fp);
+        return -1;
+    }
+    size_t total = 0;
+    while (!feof(fp)) {
+        if (total + 4096 >= cap) {
+            size_t ncap = cap * 2;
+            if (ncap > (2U * 1024U * 1024U)) break;
+            char *nb = (char *)realloc(buf, ncap);
+            if (!nb) break;
+            buf = nb;
+            cap = ncap;
+        }
+        size_t n = fread(buf + total, 1, 4096, fp);
+        if (n == 0) break;
+        total += n;
+    }
+    fclose(fp);
+    buf[total] = '\0';
+
+    int qcom_mounted = 0;
+    int def_mounted = 0;
+    unsigned int loop_min = 0U;
+    int has_loop_min = 0;
+    int found = pabld_parse_preinit_fstab_mountinfo(buf, &qcom_mounted, &def_mounted,
+                                                    &loop_min, &has_loop_min);
+    free(buf);
+    if (found <= 0) {
+        return 0;
+    }
+
+    int loop_nr = has_loop_min ? resolve_loop_nr_from_minor(loop_min) : -1;
+    int detached_qcom = 0;
+    int detached_def = 0;
+
+    if (qcom_mounted) {
+        for (int i = 0; i < 4; i++) {
+            if (umount2("/vendor/etc/fstab.qcom", MNT_DETACH) == 0) {
+                detached_qcom = 1;
+            } else {
+                break;
+            }
+        }
+    }
+    if (def_mounted) {
+        for (int i = 0; i < 4; i++) {
+            if (umount2("/vendor/etc/fstab.default", MNT_DETACH) == 0) {
+                detached_def = 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    /* Release preinit's dedicated loop29 node once LO_FLAGS_AUTOCLEAR drops its backing file. */
+    if (loop_nr == 29) {
+        char bf_path[128];
+        snprintf(bf_path, sizeof(bf_path), "/sys/block/loop%d/loop/backing_file", loop_nr);
+        char bf_buf[128] = {0};
+        (void)pabld_read_trimmed_line_file(bf_path, bf_buf, sizeof(bf_buf));
+        if (bf_buf[0] != '\0' && strstr(bf_buf, "fstab.erofs") != NULL) {
+            char ldev[64];
+            snprintf(ldev, sizeof(ldev), "/dev/block/loop%d", loop_nr);
+            int lfd = open(ldev, O_RDONLY | O_CLOEXEC);
+            if (lfd >= 0) {
+                (void)ioctl(lfd, LOOP_CLR_FD, 0);
+                close(lfd);
+            }
+            bf_buf[0] = '\0';
+            (void)pabld_read_trimmed_line_file(bf_path, bf_buf, sizeof(bf_buf));
+        }
+        if (bf_buf[0] == '\0') {
+            int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
+            if (ctl >= 0) {
+                (void)ioctl(ctl, LOOP_CTL_REMOVE, loop_nr);
+                close(ctl);
+            }
+        }
+    }
+
+    if (detached_qcom || detached_def) {
+        pabld_log_msg("INFO",
+                      "detached preinit fstab bind-mount(s) (qcom=%d default=%d loop=%d)",
+                      detached_qcom, detached_def, loop_nr);
+    }
+    return 0;
 }
 
 void pabld_read_module_prop_meta(char *out_ver, size_t ver_sz,

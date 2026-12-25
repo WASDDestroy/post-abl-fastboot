@@ -749,8 +749,7 @@ def verify_universal_core(
         b"boot-linux-exit",
         b"fastboot-init",
         b"pending OTA verification (Successful=0",
-        b"androidboot.pabl_fb.ver_code=",
-        b"androidboot.pabl_fb.ver_name=",
+        b"Post-ABL boot version stamp updated at misc+0x%x",
         b"pabl-fb-version",
         b"pabl-fb-version-code",
         b"PABL-FB update available:",
@@ -774,6 +773,13 @@ def verify_universal_core(
         "同意条款并继续 (请等待 %u 秒)".encode("utf-8") + b"\x00",
     ]
     supports_no_avb = bool(cfg["oem_profile"].get("supports_no_avb", True))
+    for leaked_boot_prop in (
+        b"androidboot.pabl_fb.ver_code=",
+        b"androidboot.pabl_fb.ver_name=",
+    ):
+        assert leaked_boot_prop not in ll_pe, (
+            f"{img_path.name}: LinuxLoader unexpectedly leaks custom boot property {leaked_boot_prop!r}"
+        )
     if supports_no_avb:
         core_ll_strings.extend([
             b"[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n",

@@ -355,6 +355,59 @@ int main(void)
     assert(pabl_powerctl_is_shutdown_cmd("shutdown2") == 0);
     assert(pabl_powerctl_is_shutdown_cmd("pabl") == 0);
 
+    /* 21. Boot version stamp (PABV at misc+0x2200) + coexistence with PABU (0x2000) & PABR (0x2100) */
+    {
+        pabl_update_hint_t uh;
+        memset(&uh, 0, sizeof(uh));
+        uh.flags = PABL_UPD_FLAG_ENABLED;
+        uh.latest_pabl_ver_code = 250U;
+        snprintf(uh.latest_pabl_ver_name, sizeof(uh.latest_pabl_ver_name), "v2.5.0");
+        assert(pabl_write_update_hint_fd(fd, &uh, err, sizeof(err)) == 0);
+
+        pabl_rtc_anchor_t ra;
+        memset(&ra, 0, sizeof(ra));
+        ra.flags = PABL_RTC_FLAG_VALID;
+        ra.anchor_rtc_raw = 123456U;
+        ra.tz_offset_sec = 28800;
+        ra.anchor_utc_sec = 1766678400LL;
+        assert(pabl_write_rtc_anchor_fd(fd, &ra, err, sizeof(err)) == 0);
+
+        pabl_boot_ver_stamp_t vs_out;
+        int vs_state = -99;
+        assert(pabl_read_boot_ver_stamp_fd(fd, &vs_out, &vs_state, err, sizeof(err)) == 0);
+        assert(vs_state == PABL_VER_STATE_EMPTY);
+
+        pabl_boot_ver_stamp_t vs_in;
+        memset(&vs_in, 0, sizeof(vs_in));
+        vs_in.ver_code = 198U;
+        vs_in.boot_slot = 1U;
+        snprintf(vs_in.ver_name, sizeof(vs_in.ver_name), "v2.2.0\nignored");
+        assert(pabl_write_boot_ver_stamp_fd(fd, &vs_in, err, sizeof(err)) == 0);
+
+        assert(pabl_read_boot_ver_stamp_fd(fd, &vs_out, &vs_state, err, sizeof(err)) == 0);
+        assert(vs_state == PABL_VER_STATE_VALID);
+        assert(vs_out.ver_code == 198U);
+        assert(vs_out.boot_slot == 1U);
+        assert(strcmp(vs_out.ver_name, "v2.2.0") == 0);
+
+        /* Verify PABU (0x2000) and PABR (0x2100) remained untouched */
+        pabl_update_hint_t uh_chk;
+        int uh_st = 0;
+        assert(pabl_read_update_hint_fd(fd, &uh_chk, &uh_st, err, sizeof(err)) == 0);
+        assert(uh_st == PABL_HINT_STATE_VALID && uh_chk.latest_pabl_ver_code == 250U);
+
+        pabl_rtc_anchor_t ra_chk;
+        int ra_st = 0;
+        assert(pabl_read_rtc_anchor_fd(fd, &ra_chk, &ra_st, err, sizeof(err)) == 0);
+        assert(ra_st == PABL_RTC_STATE_VALID && ra_chk.anchor_rtc_raw == 123456U);
+
+        /* Corrupt CRC at misc+0x2200 -> PABL_VER_STATE_CORRUPT */
+        uint8_t flip = 0xFFU;
+        assert(pwrite(fd, &flip, 1, (off_t)(PABL_VER_MISC_OFFSET + 8ULL)) == 1);
+        assert(pabl_read_boot_ver_stamp_fd(fd, &vs_out, &vs_state, err, sizeof(err)) == 0);
+        assert(vs_state == PABL_VER_STATE_CORRUPT);
+    }
+
     close(fd);
     unlink(tmp_path);
     printf("test_misc_hint: ALL PASSED\n");

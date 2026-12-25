@@ -642,3 +642,113 @@ int pabl_powerctl_is_shutdown_cmd(const char *val)
     }
     return 0;
 }
+
+#define PABL_VER_OFFSET_IN_BLOCK (PABL_VER_MISC_OFFSET - PABL_UPD_MISC_OFFSET)
+
+int pabl_read_boot_ver_stamp_fd(int fd, pabl_boot_ver_stamp_t *out_stamp, int *out_state,
+                                char *err, size_t err_sz)
+{
+    if (out_state) *out_state = PABL_VER_STATE_EMPTY;
+    if (out_stamp) memset(out_stamp, 0, sizeof(*out_stamp));
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid fd");
+        return -1;
+    }
+
+    uint8_t blk[PABL_UPD_MISC_BLOCK_SIZE];
+    if (pread_full(fd, blk, sizeof(blk), PABL_UPD_MISC_OFFSET) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "pread misc+0x%llx failed: %s",
+                     (unsigned long long)PABL_UPD_MISC_OFFSET, strerror(errno));
+        }
+        return -1;
+    }
+
+    pabl_boot_ver_stamp_t s;
+    memcpy(&s, blk + PABL_VER_OFFSET_IN_BLOCK, sizeof(s));
+    if (s.magic != PABL_VER_MISC_MAGIC) {
+        if (out_state) *out_state = PABL_VER_STATE_EMPTY;
+        return 0;
+    }
+    if (s.struct_version != PABL_VER_MISC_VERSION) {
+        if (out_state) *out_state = PABL_VER_STATE_CORRUPT;
+        if (err && err_sz) {
+            snprintf(err, err_sz, "unsupported boot version stamp %u", s.struct_version);
+        }
+        return 0;
+    }
+
+    uint32_t calc_crc = pabl_crc32_update(0U, &s, offsetof(pabl_boot_ver_stamp_t, crc32));
+    if (calc_crc != s.crc32) {
+        if (out_state) *out_state = PABL_VER_STATE_CORRUPT;
+        if (err && err_sz) {
+            snprintf(err, err_sz, "boot version stamp CRC mismatch (got 0x%08x, expected 0x%08x)",
+                     calc_crc, s.crc32);
+        }
+        return 0;
+    }
+    if ((s.flags & PABL_VER_FLAG_VALID) == 0U) {
+        if (out_state) *out_state = PABL_VER_STATE_CORRUPT;
+        if (err && err_sz) snprintf(err, err_sz, "boot version stamp valid flag missing");
+        return 0;
+    }
+
+    pabl_sanitize_ver_name(s.ver_name, sizeof(s.ver_name));
+    if (out_stamp) *out_stamp = s;
+    if (out_state) *out_state = PABL_VER_STATE_VALID;
+    return 0;
+}
+
+int pabl_write_boot_ver_stamp_fd(int fd, const pabl_boot_ver_stamp_t *stamp_in,
+                                 char *err, size_t err_sz)
+{
+    if (fd < 0 || !stamp_in) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid argument");
+        return -1;
+    }
+
+    uint8_t blk[PABL_UPD_MISC_BLOCK_SIZE];
+    if (pread_full(fd, blk, sizeof(blk), PABL_UPD_MISC_OFFSET) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "pread misc+0x%llx failed: %s",
+                     (unsigned long long)PABL_UPD_MISC_OFFSET, strerror(errno));
+        }
+        return -1;
+    }
+
+    pabl_boot_ver_stamp_t s;
+    memset(&s, 0, sizeof(s));
+    s.magic = PABL_VER_MISC_MAGIC;
+    s.struct_version = PABL_VER_MISC_VERSION;
+    s.flags = stamp_in->flags | PABL_VER_FLAG_VALID;
+    s.ver_code = stamp_in->ver_code;
+    s.boot_slot = stamp_in->boot_slot;
+    memcpy(s.ver_name, stamp_in->ver_name, sizeof(s.ver_name) - 1U);
+    pabl_sanitize_ver_name(s.ver_name, sizeof(s.ver_name));
+    s.crc32 = pabl_crc32_update(0U, &s, offsetof(pabl_boot_ver_stamp_t, crc32));
+
+    memcpy(blk + PABL_VER_OFFSET_IN_BLOCK, &s, sizeof(s));
+    if (pwrite_full(fd, blk, sizeof(blk), PABL_UPD_MISC_OFFSET) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "pwrite misc+0x%llx failed: %s",
+                     (unsigned long long)PABL_UPD_MISC_OFFSET, strerror(errno));
+        }
+        return -1;
+    }
+    if (fsync(fd) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "fsync misc failed: %s", strerror(errno));
+        return -1;
+    }
+
+    pabl_boot_ver_stamp_t verify;
+    int state = PABL_VER_STATE_EMPTY;
+    if (pabl_read_boot_ver_stamp_fd(fd, &verify, &state, err, err_sz) != 0 ||
+        state != PABL_VER_STATE_VALID ||
+        memcmp(&verify, &s, sizeof(s)) != 0) {
+        if (err && err_sz && err[0] == '\0') {
+            snprintf(err, err_sz, "boot version stamp read-back mismatch");
+        }
+        return -1;
+    }
+    return 0;
+}

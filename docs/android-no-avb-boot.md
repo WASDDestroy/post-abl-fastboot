@@ -30,7 +30,7 @@
   - KernelSU LKM 布局（`ksu-lkm`）：若 ramdisk 中同时存在 `init`（KernelSU 加载器）与 `init.real`（原厂一阶段 `init`），则保持 `init` 另存为 `init.pabl`、仅对 `init.real` 原地改写 `"/data/s2"`，保留 LKM 自身的一阶段接管逻辑。
 - 两阶段预初始化助手机制：`scripts/no_avb_preinit.c` 通过 `scripts/build_pakala.sh` 以独立无库（`-nostdlib -static -fno-pie -no-pie`）方式编译为 AArch64 ELF 并嵌入 `NoAvbPreInitBlob.h`：
   - Stage 1（存在 `/init.pabl` 时作为 `/init` 执行）：在 `/data` 上挂载无 `MS_NOEXEC` 限制的 `tmpfs`（AOSP `FirstStageMain` 会主动将新 `tmpfs` 覆盖挂载到 `/mnt` 且带 `MS_NOEXEC`，而一阶段完全不挂载或触碰 `/data`，且 `system` 根目录已具备 `/data` 挂载点，可被 `SwitchRoot("/first_stage_ramdisk")` 与 `SwitchRoot("/system")` 的 `MS_MOVE` 完整保留），将 `/pabl.erofs` 复制到 `/data/fstab.erofs`（同时保留去 `avb` 后的 `/data/fstab.raw` 备份）、将自身复制到 `/data/s2`，移除 `/pabl.erofs` 并用 `/init.pabl` 替换还原 `/init` 后重新 `execve("/init")`。
-  - Stage 2（以 `/data/s2 selinux_setup` 参数唤醒）：通过 `/dev/loop-control`（设备号 `10:237`）分配回环设备（优先 `loop29`，冲突时回退 `LOOP_CTL_GET_FREE`），以 `LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR` 配置并只读挂载 `/data/fstab.erofs` 到 `/data/emnt`，将 `/data/emnt/fstab` bind mount 至 `/vendor/etc/fstab.qcom`（若存在 `/vendor/etc/fstab.default` 亦同步处理；仅当 EROFS 挂载失败时回退至 `/data/fstab.raw`）。随后卸载 `/data/emnt`、删除临时文件并执行 `umount2("/data", MNT_DETACH)`，使 `/data` 在二阶段 FBE 挂载用户分区前恢复完全干净的未挂载状态，最后 `execve("/system/bin/init", ...)` 继续执行 `selinux_setup`。
+  - Stage 2（以 `/data/s2 selinux_setup` 参数唤醒）：通过 `/dev/loop-control`（设备号 `10:237`）分配回环设备（优先 `loop29`，冲突时回退 `LOOP_CTL_GET_FREE`），以 `LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR` 配置并只读挂载 `/data/fstab.erofs` 到 `/data/emnt`，将 `/data/emnt/fstab` bind mount 至 `/vendor/etc/fstab.qcom`（若存在 `/vendor/etc/fstab.default` 亦同步处理；仅当 EROFS 挂载失败时回退至 `/data/fstab.raw`）。随后卸载 `/data/emnt`、删除临时文件并执行 `umount2("/data", MNT_DETACH)`，使 `/data` 在二阶段 FBE 挂载用户分区前恢复完全干净的未挂载状态，最后 `execve("/system/bin/init", ...)` 继续执行 `selinux_setup`。当二阶段 `mount_all --early` 与 `mount_all --late` 全部完成并进入 `post-fs-data`（早于 `zygote` 启动）后，`pabl_ota_bridge` 会执行 `pabld cleanup-preinit-mounts` 自动以 `MNT_DETACH` 卸载 `/vendor/etc/fstab.qcom`（及 `fstab.default`）绑定挂载并移除闲置的 `loop29` 节点，使全系统与用户态应用恢复看到底层 `dm-*` 上原封不动的原厂 `fstab.qcom`，不在 `/proc/*/mountinfo` 中留下任何 `/data/lb` 回环挂载痕迹。
 
 ### `NO_AVB` 路径下的 KeyMint、SPU 与锁定态 `bootconfig` 对齐
 
@@ -67,7 +67,7 @@ PABL-FB UEFI 与 `android_ota` 现已在所有 `PcdPablNoAvbSupported == TRUE` �
 - `androidboot.veritymode=enforcing`（顶层置位 `HASHTREE_DISABLED` 时为 `disabled`；因一/二阶段 `fstab` 已在内存中剥离 `avb` 挂载标志，上报 `enforcing` 不会触发 `libfs_avb` 挂载报错，同时使 `ro.boot.veritymode` 与原厂一致）
 - `androidboot.veritymode.managed=yes`
 - `androidboot.vbmeta.hash_alg=sha256`（或 `sha512`，随顶层 `vbmeta` 算法自动切换）
-- `androidboot.vbmeta.size` 与 `androidboot.vbmeta.digest`（由 `GetNoAvbProvisionedVbmetaInfo()` 填充整链总字节数与 64/128 位小写十六进制摘要）
+- `androidboot.vbmeta.size` 与 `androidboot.vbmeta.digest`（由 `GetNoAvbProvisionedVbmetaInfo()` 填充整链总字节数与严格全小写 `0-9a-f` 的 64/128 位十六进制摘要，与 AOSP `avb_bin2hex()` 完全一致；同时在非 Recovery 启动时预先滤除 `vendor_boot` 与 `StockABL` 中的陈旧 `androidboot.force_normal_boot=0` 并写入 `androidboot.force_normal_boot=1`，且不再向 `bootconfig` / `cmdline` 注入任何自定义 `androidboot.pabl_fb.*` 属性）
 
 在真机上，二阶段 `/vendor/etc/fstab.qcom` 会通过只读 EROFS bind mount 生效，保留 `u:object_r:vendor_configs_file:s0` 标签且已剥离 `/dataext` 上的 `avb=vbmeta`，因此 `/dataext`、`/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs`、`/mnt/vendor/spunvm` 以及 `/data` FBE 分区均可正常挂载并进入完整系统。
 
@@ -80,7 +80,7 @@ PABL-FB UEFI 与 `android_ota` 现已在所有 `PcdPablNoAvbSupported == TRUE` �
 ## 当前方案的已知限制与权衡
 
 1. 失去只读系统分区的 dm-verity 完整性保护：一阶段内存 CPIO 移除了 `system`、`system_ext`、`product`、`vendor`、`vendor_dlkm`、`system_dlkm`、`odm` 的 `avb` 参数，二阶段通过绑定覆写的 `/vendor/etc/fstab.qcom` 剥离了 `/dataext` 的 `avb=vbmeta`，因此系统启动期间不再验证这些分区的块级完整性。
-2. 依赖 `init_boot` 二进制字符串特征与特定挂载体：`PatchFirstStageInitExecv()` 需要在一阶段 `init`（或 `ksu-lkm` 模式下的 `init.real`）内匹配 `"/system/bin/init\0"` 以串接 Stage 2；若使用高度定制且不含该路径字面量的一阶段 `init`，则会自动退化为仅覆盖一阶段 `fstab`。此外 Stage 1/2 借用 `/data` 挂载临时 `tmpfs` 与只读 `erofs` 后备文件（挂载成功后对上层不可见，但 `loop29` 的 `backing_file` 内核属性仍会触发一次无害的 `vold` `getattr` SELinux 审计日志）。
+2. 依赖 `init_boot` 二进制字符串特征与早期临时挂载体：`PatchFirstStageInitExecv()` 需要在一阶段 `init`（或 `ksu-lkm` 模式下的 `init.real`）内匹配 `"/system/bin/init\0"` 以串接 Stage 2；若使用高度定制且不含该路径字面量的一阶段 `init`，则会自动退化为仅覆盖一阶段 `fstab`。Stage 1/2 借用 `/data` 挂载的只读 `erofs` 绑定挂载在安装 `pabl_ota_bridge` 后会在 `post-fs-data` 阶段自动解绑并回收 `loop29`。
 3. 保护虚拟机（pVM / AVF）在 Post-ABL 阶段不可用：原厂前期 UEFI/ABL 在移交控制权之前已推进 Gunyah Resource Manager 里程碑，Post-ABL EDK2 阶段不再注册 `RmVmProtocol`，且当前分区布局无 `pvmfw` 分区。
 4. 硬件密钥证明（Key Attestation）仍反映底层硬件熔丝与早期引导链：尽管用户空间只读属性与 TEE KeyMint 已统一为 `green` / `locked` 且摘要一致，但依赖服务端校验原厂签名链或硬件锁态熔丝的高级别远程认证仍受设备实际解锁硬件状态约束。即使伪回锁的 VBH 已与原厂一致，也只解决其中一个信号，不能据此保证 Play Integrity 的 `DEVICE_INTEGRITY` / `STRONG_INTEGRITY` 判定通过。
 5. 早期旧版固件迁移仍需一次性重建加密数据：当前固件的 `vbmeta_system` OEM 公钥固定化与 FRS（`KEYMINT_GENERATE_FRS_AND_UDS` / `0x219`）对齐已打通原厂 `GREEN/Locked/AVB2` 与 `PABL-FB` 之间的双向保数据切换——在同系统版本与安全补丁级别的槽位上，无论是原厂系统直接刷入 `PABL-FB`，还是在 `PABL-FB` 下还原原厂 GPT4 + `boot` + `init_boot` 回到原厂 `AVB2`，均可直接解密既有 `/data` 而无需格式化 `userdata` 或 `metadata`。仅当现有 `/data` 是在 GKI 内核公钥、旧占位密钥或未启用 `KEYMINT_GENERATE_FRS_AND_UDS` 的旧版 `PABL-FB` 下首次初始化封装时，才需要清空重建一次 `metadata` 与 `userdata` 以迁入原厂兼容的密钥上下文；另外还原原厂 GPT4 时需注意当前活动槽位与目标槽位的 `osVersion` / `osPatchLevel` 补丁级别，避免切到较低补丁级别的槽位导致 KeyMint `check_patchlevels` 返回 `-38` 拒绝解封。

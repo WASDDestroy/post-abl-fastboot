@@ -31,6 +31,7 @@ if [ -n "$ARCH_VER" ]; then
 fi
 
 if [ -x "$MODDIR/bin/pabld" ]; then
+    "$MODDIR/bin/pabld" cleanup-preinit-mounts >/dev/null 2>&1 || true
     cp -f "$MODDIR/bin/pabld" "$RUN_DIR/pabld"
     chown 0:0 "$RUN_DIR/pabld"
     chmod 0755 "$RUN_DIR/pabld"

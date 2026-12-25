@@ -138,6 +138,16 @@ extern "C" {
 #define PABL_RTC_MIN_TZ_OFFSET_SEC  (-43200)
 #define PABL_RTC_MAX_TZ_OFFSET_SEC  50400
 
+#define PABL_VER_MISC_OFFSET        0x2200ULL
+#define PABL_VER_MISC_MAGIC         0x56424150U /* 'PABV' */
+#define PABL_VER_MISC_VERSION       1U
+#define PABL_VER_FLAG_VALID         0x0001U
+#define PABL_VER_FLAG_RECOVERY      0x0002U
+#define PABL_VER_SLOT_NONE          0xFFU
+#define PABL_VER_STATE_CORRUPT      -1
+#define PABL_VER_STATE_EMPTY        0
+#define PABL_VER_STATE_VALID        1
+
 #define PABL_BYNAME_DIR_A           "/dev/block/by-name"
 #define PABL_BYNAME_DIR_B           "/dev/block/platform/soc/1d84000.ufshc/by-name"
 
@@ -148,6 +158,7 @@ extern "C" {
 #define SELINUX_CTX_LNK             "u:object_r:block_device:s0"
 #define SELINUX_CTX_UE_EXEC         "u:object_r:update_engine_exec:s0"
 #define SELINUX_CTX_SYS_LIB         "u:object_r:system_lib_file:s0"
+#define SELINUX_CTX_LOOP_BACKING    "u:object_r:media_rw_data_file:s0"
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -217,6 +228,23 @@ typedef struct __attribute__((packed)) {
 #ifndef __cplusplus
 _Static_assert(sizeof(pabl_rtc_anchor_t) == 64, "pabl_rtc_anchor_t must be 64 bytes");
 _Static_assert(offsetof(pabl_rtc_anchor_t, crc32) == 60, "pabl_rtc_anchor_t crc32 offset must be 60");
+#endif
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t struct_version;
+    uint16_t flags;
+    uint32_t ver_code;
+    uint8_t  boot_slot;
+    uint8_t  reserved0[3];
+    char     ver_name[32];
+    uint8_t  reserved[12];
+    uint32_t crc32;
+} pabl_boot_ver_stamp_t;
+
+#ifndef __cplusplus
+_Static_assert(sizeof(pabl_boot_ver_stamp_t) == 64, "pabl_boot_ver_stamp_t must be 64 bytes");
+_Static_assert(offsetof(pabl_boot_ver_stamp_t, crc32) == 60, "pabl_boot_ver_stamp_t crc32 offset must be 60");
 #endif
 
 typedef struct {
@@ -317,6 +345,11 @@ int pabl_read_rtc_anchor_fd(int fd, pabl_rtc_anchor_t *out_anchor, int *out_stat
 int pabl_write_rtc_anchor_fd(int fd, const pabl_rtc_anchor_t *anchor_in,
                              char *err, size_t err_sz);
 int pabl_clear_rtc_anchor_fd(int fd, char *err, size_t err_sz);
+
+int pabl_read_boot_ver_stamp_fd(int fd, pabl_boot_ver_stamp_t *out_stamp, int *out_state,
+                                char *err, size_t err_sz);
+int pabl_write_boot_ver_stamp_fd(int fd, const pabl_boot_ver_stamp_t *stamp_in,
+                                 char *err, size_t err_sz);
 
 /* lun4_gpt.c */
 int pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t out_sz);

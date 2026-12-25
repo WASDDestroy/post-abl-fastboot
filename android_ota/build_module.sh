@@ -1533,6 +1533,20 @@ cust_txt = open(os.path.join(stage_dir, "customize.sh"), encoding="utf-8").read(
 for req_tok in ("ota-check", "MODULE_HOT_INSTALL_REQUEST=true", "MODULE_HOT_RUN_SCRIPT=hotinstall.sh", "KSU_HAS_HOT_INSTALL", "update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json"):
     assert req_tok in cust_txt, f"Missing '{req_tok}' in customize.sh"
 
+pfd_txt = open(os.path.join(stage_dir, "post-fs-data.sh"), encoding="utf-8").read()
+hot_txt = open(os.path.join(stage_dir, "hotinstall.sh"), encoding="utf-8").read()
+assert "cleanup-preinit-mounts" in pfd_txt, "Missing cleanup-preinit-mounts in post-fs-data.sh"
+assert "cleanup-preinit-mounts" in hot_txt, "Missing cleanup-preinit-mounts in hotinstall.sh"
+
+sepol_txt = open(os.path.join(stage_dir, "sepolicy.rule"), encoding="utf-8").read()
+for line in sepol_txt.splitlines():
+    s = line.strip()
+    if not s or s.startswith("#"):
+        continue
+    assert not s.startswith("type "), f"Forbidden custom type definition in sepolicy.rule: {s}"
+    for bad_sepol in ("allow kernel ", "allow vold ", "allow init ", "adb_data_file", "execmem"):
+        assert bad_sepol not in s, f"Forbidden broad rule '{bad_sepol}' in sepolicy.rule: {s}"
+
 def load_locale(path):
     txt = open(path, encoding="utf-8").read()
     m = re.search(r"register\([^,]+,\s*(\{.*\})\s*\)\s*;?", txt, re.S)

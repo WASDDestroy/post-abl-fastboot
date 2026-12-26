@@ -86,7 +86,7 @@ OTA 开始解析 manifest、读写分区之前，`libpabl_ue_hook.so` 会同步�
 
 ### 1. 在 WSL2 中编译打包模块
 
-需准备 Android NDK r29（默认路径 `/home/user/ndk/android-ndk-r29`），在仓库执行：
+需准备 Android NDK r29（默认路径 `$HOME/ndk/android-ndk-r29`），在仓库执行：
 
 ```bash
 bash android_ota/build_module.sh

@@ -89,7 +89,7 @@ python3 scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-
 在 Windows 侧亦可直接调用 WSL2 触发构建、校验与打包：
 
 ```powershell
-wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build.sh --device sm8750/lenovo-tb522 --clean
+wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/scripts/build.sh --device sm8750/lenovo-tb522 --clean
 python scripts/verify_rebuilt_images.py --all-built
 python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-update-json
 ```

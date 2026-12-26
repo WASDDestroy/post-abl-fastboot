@@ -4,16 +4,16 @@
 
 ## 1. 双端工作区结构与文件边界（Windows vs. WSL2）
 
-- **Windows 端（Git 主仓库 / 真值来源）**：`f:\AgentTempWorkzone\self_compiled_edkii_bootloader`
-  - 对应 WSL2 挂载路径：`/mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader`
+- **Windows 端（Git 主仓库 / 真值来源）**：`<REPO_ROOT>`
+  - 对应 WSL2 挂载路径：`<WSL_REPO_ROOT>`
   - 所有源码覆盖层、设备配置、Android OTA 模块、WebUI、脚本、模拟器、文档与 Git 提交均在此目录维护。
-- **WSL2 端（本地 ext4 编译工作区）**：`Ubuntu-22.04` 中的 `/home/user/edkii_tb522_work`（`$WORK_DIR`），以及 Android NDK 工具链目录 `/home/user/ndk/android-ndk-r29`
-  - **禁止直接将完整 EDK2 源码树放在 `/mnt/f` 下编译**；所有 Clang/Stuart 编译与 `Build/<Pkg>/` 中间产物必须保留在 WSL2 ext4 中，仅通过构建脚本同步 `src_overlay/`（约 10 MB）与回写 `output/` 成品。
+- **WSL2 端（本地 ext4 编译工作区）**：`Ubuntu-22.04` 中的 `$HOME/edkii_tb522_work`（`$WORK_DIR`），以及 Android NDK 工具链目录 `$HOME/ndk/android-ndk-r29`
+  - **禁止直接将完整 EDK2 源码树放在 `/mnt/<drive>` 下编译**；所有 Clang/Stuart 编译与 `Build/<Pkg>/` 中间产物必须保留在 WSL2 ext4 中，仅通过构建脚本同步 `src_overlay/`（约 10 MB）与回写 `output/` 成品。
   - **禁止把 `$WORK_DIR/mu_aloha_platforms/` 当作源码编辑目标**：每次构建都会从 Windows `src_overlay/` 覆盖同步（`--clean` 时还会重置平台包与 `QcomModulePkg`）；`$WORK_DIR` 仅用于只读检索上游源码与承载编译。
 
 ### 1.1 同步进入 WSL2 ext4 工作区（`$WORK_DIR`）的修改文件映射
 
-对照 [scripts/build.sh](scripts/build.sh)，项目修改的固件与平台文件按以下路径覆盖进 WSL2 ext4（`$WORK_DIR = /home/user/edkii_tb522_work`）：
+对照 [scripts/build.sh](scripts/build.sh)，项目修改的固件与平台文件按以下路径覆盖进 WSL2 ext4（`$WORK_DIR = $HOME/edkii_tb522_work`）：
 
 | Windows 源路径（相对仓库根） | WSL2 `$WORK_DIR` 目标路径 | 说明 |
 | --- | --- | --- |
@@ -38,15 +38,15 @@
 - `$WORK_DIR/mu_aloha_platforms/`（锁定上游提交 `14ef986c8dd29dd82ef3067a1ebaa9cdd02450c1`、EDK2 子模块、`BootShim/`、`Build/<Pkg>/`）
 - `$WORK_DIR/clo_abl_edk2/`（锁定 CLO ABL 标签 `KERNEL.PLATFORM.4.0.r1-15000-kernel.0` / 提交 `c63d5920b04d93c182adeb764d8befa796406ae6`）
 - `$WORK_DIR/mu_libufdt/`、`$WORK_DIR/venv/`、`$WORK_DIR/.nuget/packages/`、`$WORK_DIR/bin/nuget(.exe)` 及临时文件（`no_avb_preinit.elf`、`NoAvbPreInitBlob.h.tmp`、`FastbootVersionInfo.h.tmp`、`NoAvbStockVbh.h.tmp`、`FastbootOemHelpGen.h.tmp`）
-- `/home/user/ndk/android-ndk-r29/`（WSL2 侧 Android NDK）
+- `$HOME/ndk/android-ndk-r29/`（WSL2 侧 Android NDK）
 
 ### 1.3 留在 Windows 主仓库、不拷贝进 `$WORK_DIR` ext4 的文件与目录
 
 | Windows 路径 | 用途与访问方式 |
 | --- | --- |
-| `config/devices/<soc>/<device>.json`、`VERSION`、`update.json` | 声明式设备配置、版本名与多设备更新清单；构建/校验脚本经 `/mnt/f/...` 直接读取或回写 |
+| `config/devices/<soc>/<device>.json`、`VERSION`、`update.json` | 声明式设备配置、版本名与多设备更新清单；构建/校验脚本经 `<WSL_REPO_ROOT>/...` 直接读取或回写 |
 | `scripts/` | 全部自动化脚本（`setup_wsl_env.sh`、`build.sh`、`build_pakala.sh`、`device_config.py`、`gen_pabl_i18n.py`、`verify_rebuilt_images.py`、`package_release.py`、`generate_update_json.py`、`gpt_tool.py` 等）；WSL2 经挂载路径直接运行 |
-| `android_ota/` | Android OTA Bridge 模块（含 `src/`、`module_template/`、`module_template/webroot/`、`build_module.sh`）；在 WSL2 中调用 NDK 与宿主 `clang` 直接针对 `/mnt/f/.../android_ota/` 原地编译到 `android_ota/build/`、`android_ota/output/pabl_ota_bridge.zip` 并同步至 `output/target/common/pabl_ota_bridge.zip`，不进 `$WORK_DIR` |
+| `android_ota/` | Android OTA Bridge 模块（含 `src/`、`module_template/`、`module_template/webroot/`、`build_module.sh`）；在 WSL2 中调用 NDK 与宿主 `clang` 直接针对 `<WSL_REPO_ROOT>/android_ota/` 原地编译到 `android_ota/build/`、`android_ota/output/pabl_ota_bridge.zip` 并同步至 `output/target/common/pabl_ota_bridge.zip`，不进 `$WORK_DIR` |
 | `tools/fastboot_ui_sim/` | Fastboot UI 宿主机渲染模拟器（含 `shim/`、`web/index.html`、`sim_server.py`、`imagefv_extract.py`）；直接在 Windows/宿主机引用 `src_overlay/` 源码编译运行，不进 `$WORK_DIR` |
 | `docs/`、`README.md`、`AGENTS.md`、`.github/workflows/build.yml`、`partition_table/`、`.git/`、`.gitignore`、`.gitattributes` | 文档、CI、预置分区表模板与 Git 元数据 |
 | `output/` | 构建/打包回写的分层产物（`target/common/`、`target/product/<soc>/<device>/<variant>/`、`dist/<soc>/<device>/`），已在 `.gitignore` 中排除 |
@@ -58,7 +58,7 @@
    - 运行 [scripts/setup_wsl_env.sh](scripts/setup_wsl_env.sh) 初始化或校验锁定上游提交、`clo_abl_edk2`、NuGet 与 [scripts/requirements.lock.txt](scripts/requirements.lock.txt) Python 3.11 依赖：
 
      ```bash
-     wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/setup_wsl_env.sh
+     wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/scripts/setup_wsl_env.sh
      ```
 
 2. **源码修改与核心约束（Windows 主仓库侧）**
@@ -84,23 +84,23 @@
      - 查看已配置的设备列表：
 
        ```bash
-       wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build.sh --list-devices
+       wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/scripts/build.sh --list-devices
        ```
 
      - 日常开发修改可启用增量编译以缩短耗时（保留 `$WORK_DIR/mu_aloha_platforms/Build/<Pkg>` 与匹配规格的 `BootShim.bin`；同包切换不同设备时脚本会自动清理 `Build/<Pkg>`）：
 
        ```bash
-       wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build.sh --device sm8750/lenovo-tb522 --incremental
+       wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/scripts/build.sh --device sm8750/lenovo-tb522 --incremental
        # 或兼容包装脚本：
-       wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=0 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
+       wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=0 bash <WSL_REPO_ROOT>/scripts/build_pakala.sh
        ```
 
      - 阶段性完整交付、新增设备或修改核心头文件 / `.dsc` / `.fdf` / `.dec` 后，必须执行全量干净编译：
 
        ```bash
-       wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build.sh --device sm8750/lenovo-tb522 --clean
+       wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/scripts/build.sh --device sm8750/lenovo-tb522 --clean
        # 或兼容包装脚本：
-       wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
+       wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash <WSL_REPO_ROOT>/scripts/build_pakala.sh
        ```
 
      - [scripts/build.sh](scripts/build.sh) 自动串联的完整阶段：`[0/6]` 上游提交校验 -> `[0.5/6]` 编译 `no_avb_preinit` 临时头文件 -> `[0.6/6]` 生成 `FastbootVersionInfo.h` 临时头文件 -> `[0.7/6]` 生成 PABL i18n 字模/表 -> `[0.75/6]` 生成 `NoAvbStockVbh.h` 临时头文件 -> `[0.8/6]` 生成 `FastbootOemHelpGen.h`（自动生成 `oem help` 命令处理器）-> `[1/6]` 同步 `src_overlay/` 并将 `NoAvbPreInitBlob.h` / `FastbootVersionInfo.h` / `NoAvbStockVbh.h` / `FastbootOemHelpGen.h` 写入 `$WORK_DIR` 工作区 -> `[2/6]` 可选导出 `qcom_fastboot_esp_menu.patch`（默认跳过，`EXPORT_PATCH=1` 启用）-> `[3/6]`~`[6/6]` 子模块 / BaseTools / BootShim / Stuart 编译并打包 BootImg v4 镜像回写 `output/target/product/<soc>/<device>/<variant>/{images,intermediates}/` -> `[7/7]` 检测到 NDK 时自动构建 `android_ota` 模块至 `output/target/common/pabl_ota_bridge.zip`（可用 `BUILD_MODULE=0` 跳过）-> `[8/8]` 按设备配置生成 `update.json`。
@@ -108,14 +108,14 @@
    - **仅修改 Android OTA Bridge / WebUI 时的快速构建**：
 
      ```bash
-     wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/android_ota/build_module.sh
+     wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/android_ota/build_module.sh
      ```
 
 5. **自动化校验与可选发布打包（必做）**
    - 每次固件构建完成后，必须运行校验脚本并确认输出 `ALL VERIFICATION CHECKS PASSED.`：
 
      ```powershell
-     python f:\AgentTempWorkzone\self_compiled_edkii_bootloader\scripts\verify_rebuilt_images.py
+     python <REPO_ROOT>\scripts\verify_rebuilt_images.py
      # 多机型校验：
      python scripts/verify_rebuilt_images.py --device-spec <soc>/<device>
      python scripts/verify_rebuilt_images.py --all-built
@@ -132,7 +132,7 @@
    - 更多构建、刷入与 CI 细节见 [docs/build-and-flashing.md](docs/build-and-flashing.md)。
 
 6. **文档同步与 Windows Git 本地提交规范（每次交付必做，默认不要推送）**
-   - **每次交付更改后必须提交代码**：无论本次更改是否已经完全正常工作（包括阶段性进展、半成品或仍存在已知问题的调试改动），在向用户交付结果前都**必须**在 Windows 仓库根目录 `f:\AgentTempWorkzone\self_compiled_edkii_bootloader` 使用 Windows `git` 执行本地提交，禁止因“尚未完全修好”而跳过提交；不要在 WSL2 中单独初始化或篡改 `.git` 状态：
+   - **每次交付更改后必须提交代码**：无论本次更改是否已经完全正常工作（包括阶段性进展、半成品或仍存在已知问题的调试改动），在向用户交付结果前都**必须**在 Windows 仓库根目录 `<REPO_ROOT>` 使用 Windows `git` 执行本地提交，禁止因“尚未完全修好”而跳过提交；不要在 WSL2 中单独初始化或篡改 `.git` 状态：
 
      ```powershell
      git status --short
@@ -177,7 +177,7 @@ KernelSU OTA Bridge 模块 WebUI 位于 `android_ota/module_template/webroot/`�
 3. 在 WSL2 中运行模块构建脚本完成编译、宿主单测、WebUI i18n/防回流断言与 ZIP 校验打包：
 
    ```bash
-   wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/android_ota/build_module.sh
+   wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/android_ota/build_module.sh
    ```
 
    确认输出 `test_config_policy & i18n_parity & webui_init & list_dir: ALL PASSED` 与 `Created .../pabl_ota_bridge.zip ... (verified zero system/ entries)`，并已同步至 `output/target/common/pabl_ota_bridge.zip`。

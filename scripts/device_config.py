@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEVICES_DIR = ROOT / "config" / "devices"
+
+BOOTIMG_V4_CMDLINE_MAX_BYTES = 1535
+DEVICE_SPEC_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+SAFE_ALIAS_RE = re.compile(r"^[A-Za-z0-9._+/ -]+$")
 
 REQUIRED_TOP_KEYS = (
     "soc",
@@ -76,17 +81,51 @@ def load_device_spec(spec: str) -> dict:
     return load_device_config(parts[0], parts[1])
 
 
+def build_bootimg_device_cmdline(cfg: dict) -> str:
+    device_spec = f"{cfg['soc']}/{cfg['device']}"
+    if not DEVICE_SPEC_RE.match(device_spec):
+        raise ValueError(f"Invalid device_spec for bootimg cmdline: {device_spec!r}")
+
+    encoded_aliases: list[str] = []
+    seen_lower: set[str] = set()
+    raw_candidates = list(cfg.get("aliases") or []) + [cfg["device"]]
+    for item in raw_candidates:
+        text = str(item).strip()
+        if not text:
+            continue
+        if not SAFE_ALIAS_RE.match(text):
+            raise ValueError(f"Unsupported characters in device alias {text!r} for {device_spec}")
+        low = text.lower()
+        if low in seen_lower:
+            continue
+        seen_lower.add(low)
+        encoded_aliases.append(text.replace(" ", "%20"))
+
+    tokens = [f"pabl_fb.device={device_spec}"]
+    if encoded_aliases:
+        tokens.append("pabl_fb.aliases=" + ",".join(encoded_aliases))
+    cmdline = " ".join(tokens)
+    if len(cmdline.encode("ascii")) > BOOTIMG_V4_CMDLINE_MAX_BYTES:
+        raise ValueError(
+            f"Generated bootimg cmdline exceeds {BOOTIMG_V4_CMDLINE_MAX_BYTES} bytes for {device_spec}"
+        )
+    return cmdline
+
+
 def emit_shell_env(cfg: dict) -> str:
     bootshim = cfg["bootshim"]
     bootimg = cfg["bootimg"]
     release = cfg["release"]
     interm_dtb = bootimg.get("intermediate_dtb") or {}
     extra_submods = " ".join(cfg.get("extra_submodules") or [])
+    device_spec = f"{cfg['soc']}/{cfg['device']}"
+    bootimg_cmdline = build_bootimg_device_cmdline(cfg)
 
     env_map = {
         "CFG_SOC": cfg["soc"],
         "CFG_SILICON": cfg["silicon"],
         "CFG_DEVICE": cfg["device"],
+        "CFG_DEVICE_SPEC": device_spec,
         "CFG_PRODUCT_TAG": cfg["product_tag"],
         "CFG_PACKAGE": cfg["package"],
         "CFG_PLATFORM_BUILD": cfg["platform_build_script"],
@@ -101,6 +140,7 @@ def emit_shell_env(cfg: dict) -> str:
         "CFG_BOOTIMG_PAGESIZE": str(parse_int(bootimg.get("pagesize", 4096))),
         "CFG_BOOTIMG_OS_VER": str(bootimg.get("os_version", "13.0.0")),
         "CFG_BOOTIMG_OS_PATCH": str(bootimg.get("os_patch_level", "2023-04-01")),
+        "CFG_BOOTIMG_CMDLINE": bootimg_cmdline,
         "CFG_BOOTIMG_PAYLOAD_MODE": bootimg.get("payload_mode", "postbuild_bootpayload"),
         "CFG_BOOTIMG_APPEND_DTB": bootimg.get("append_dtb") or "",
         "CFG_OUTPUT_IMG": bootimg["output_image_name"],

@@ -15,7 +15,12 @@
 #include <Library/UefiBootServicesTableLib.h>
 
 #include "BootImage.h"
+#include "FastbootVersionInfo.h"
 #include "zlib/zlib.h"
+
+#ifndef PABL_FB_DEVICE_SPEC
+#define PABL_FB_DEVICE_SPEC ""
+#endif
 
 #define TRAILING_BOOT_IO_CHUNK_SIZE  (4U * 1024U * 1024U)
 #define AVB_FOOTER_SIZE              64U
@@ -1625,6 +1630,125 @@ ValidateFrontSlotGeometry (
   return EFI_SUCCESS;
 }
 
+STATIC BOOLEAN
+IsSafeDeviceSpecChar (
+  IN CHAR8 Ch
+  )
+{
+  return ((Ch >= 'A' && Ch <= 'Z') ||
+          (Ch >= 'a' && Ch <= 'z') ||
+          (Ch >= '0' && Ch <= '9') ||
+          (Ch == '.') || (Ch == '_') || (Ch == '-') || (Ch == '/'));
+}
+
+STATIC EFI_STATUS
+ValidateFrontPablHeaderDevice (
+  IN  CONST UINT8 *Data,
+  IN  UINT32      HeaderVersion,
+  OUT CHAR8       *ErrMsg OPTIONAL,
+  IN  UINTN       ErrMsgSize
+  )
+{
+  CONST boot_img_hdr_v3 *Hdr3;
+  CONST CHAR8           *ExpectedDevice = PABL_FB_DEVICE_SPEC;
+  CONST CHAR8           *Prefix = "pabl_fb.device=";
+  UINTN                 PrefixLen = AsciiStrLen (Prefix);
+  CHAR8                 CmdLineBuf[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE + 1];
+  CHAR8                 FoundDevice[64];
+  BOOLEAN               HasDevice = FALSE;
+  CONST CHAR8           *Ptr;
+
+  if ((HeaderVersion != BOOT_HEADER_VERSION_THREE) &&
+      (HeaderVersion != BOOT_HEADER_VERSION_FOUR)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "PABL-FB requires BootImg v3/v4 (got v%u)", HeaderVersion);
+    return EFI_UNSUPPORTED;
+  }
+
+  Hdr3 = (CONST boot_img_hdr_v3 *)Data;
+  if ((Hdr3->kernel_size == 0) || (Hdr3->ramdisk_size != 0)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "Invalid PABL-FB v%u layout (ksz=%u rsz=%u)",
+               HeaderVersion, Hdr3->kernel_size, Hdr3->ramdisk_size);
+    return EFI_COMPROMISED_DATA;
+  }
+
+  if ((ExpectedDevice == NULL) || (ExpectedDevice[0] == '\0')) {
+    SetErrMsg (ErrMsg, ErrMsgSize, "Current PABL-FB lacks compiled device id");
+    return EFI_UNSUPPORTED;
+  }
+
+  CopyMem (CmdLineBuf, Hdr3->cmdline, sizeof (Hdr3->cmdline));
+  CmdLineBuf[sizeof (Hdr3->cmdline)] = '\0';
+  ZeroMem (FoundDevice, sizeof (FoundDevice));
+
+  Ptr = CmdLineBuf;
+  while (*Ptr != '\0') {
+    CONST CHAR8 *TokStart;
+    UINTN       TokLen;
+
+    while ((*Ptr == ' ') || (*Ptr == '\t') || (*Ptr == '\r') || (*Ptr == '\n')) {
+      Ptr++;
+    }
+    if (*Ptr == '\0') {
+      break;
+    }
+
+    TokStart = Ptr;
+    while ((*Ptr != '\0') && (*Ptr != ' ') && (*Ptr != '\t') &&
+           (*Ptr != '\r') && (*Ptr != '\n')) {
+      Ptr++;
+    }
+    TokLen = (UINTN)(Ptr - TokStart);
+
+    if ((TokLen >= PrefixLen) &&
+        (AsciiStrnCmp (TokStart, Prefix, PrefixLen) == 0)) {
+      CONST CHAR8 *ValStart = TokStart + PrefixLen;
+      UINTN       ValLen = TokLen - PrefixLen;
+      CHAR8       CurDevice[64];
+      UINTN       Idx;
+
+      if ((ValLen == 0) || (ValLen >= sizeof (CurDevice))) {
+        SetErrMsg (ErrMsg, ErrMsgSize, "Invalid pabl_fb.device in cmdline");
+        return EFI_COMPROMISED_DATA;
+      }
+
+      for (Idx = 0; Idx < ValLen; Idx++) {
+        if (!IsSafeDeviceSpecChar (ValStart[Idx])) {
+          SetErrMsg (ErrMsg, ErrMsgSize, "Invalid pabl_fb.device char in cmdline");
+          return EFI_COMPROMISED_DATA;
+        }
+        CurDevice[Idx] = ValStart[Idx];
+      }
+      CurDevice[ValLen] = '\0';
+
+      if (HasDevice) {
+        if (AsciiStriCmp (FoundDevice, CurDevice) != 0) {
+          SetErrMsg (ErrMsg, ErrMsgSize, "Conflicting pabl_fb.device in cmdline");
+          return EFI_COMPROMISED_DATA;
+        }
+      } else {
+        AsciiStrCpyS (FoundDevice, sizeof (FoundDevice), CurDevice);
+        HasDevice = TRUE;
+      }
+    }
+  }
+
+  if (!HasDevice) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "Missing pabl_fb.device in boot header cmdline");
+    return EFI_INCOMPATIBLE_VERSION;
+  }
+
+  if (AsciiStriCmp (FoundDevice, ExpectedDevice) != 0) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "Device mismatch: %a != %a", FoundDevice, ExpectedDevice);
+    return EFI_INCOMPATIBLE_VERSION;
+  }
+
+  return EFI_SUCCESS;
+}
+
 EFI_STATUS
 ValidateAndPlanFrontPablImage (
   IN  CONST VOID           *ImageData,
@@ -1669,6 +1793,18 @@ ValidateAndPlanFrontPablImage (
       return EFI_COMPROMISED_DATA;
     }
     Flags = PABL_TB_FLAG_ZERO_TRIMMED;
+  }
+
+  Status = ValidateFrontPablHeaderDevice (Data, HeaderVersion, ErrMsg,
+                                          ErrMsgSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (!IsUefiBootShimImage (Data, ImageSize, PurePayloadEnd, HeaderVersion)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "Image is not a valid PABL-FB UEFI payload");
+    return EFI_COMPROMISED_DATA;
   }
 
   OutPlan->PurePayloadEnd = PurePayloadEnd;

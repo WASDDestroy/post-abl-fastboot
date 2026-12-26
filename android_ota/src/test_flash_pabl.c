@@ -33,7 +33,8 @@ static size_t make_gzip(const uint8_t *in, size_t in_len, uint8_t *out, size_t o
     return out_len;
 }
 
-static size_t build_synth_pabl_v4(uint8_t *buf, size_t buf_cap, uint8_t fill_byte, int valid_uefi)
+static size_t build_synth_pabl_v4(uint8_t *buf, size_t buf_cap, uint8_t fill_byte,
+                                  int valid_uefi, const char *cmdline)
 {
     memset(buf, 0, buf_cap);
     uint8_t raw[4096];
@@ -56,6 +57,11 @@ static size_t build_synth_pabl_v4(uint8_t *buf, size_t buf_cap, uint8_t fill_byt
     write_le32(buf + 12, 0U);      /* ramdisk_size = 0 */
     write_le32(buf + 20, 1584U);   /* v4 header_size */
     write_le32(buf + 40, 4U);      /* header_version = 4 */
+    if (cmdline && cmdline[0]) {
+        size_t clen = strlen(cmdline);
+        assert(clen < PABL_BOOT_CMDLINE_SIZE);
+        memcpy(buf + PABL_BOOT_CMDLINE_OFFSET, cmdline, clen);
+    }
     write_le32(buf + 1580, 0U);    /* signature_size = 0 */
     memcpy(buf + 4096, gz, gz_len);
 
@@ -68,19 +74,53 @@ int main(int argc, char **argv)
     uint8_t old_front[32768];
     uint8_t new_front[32768];
     uint8_t bad_front[32768];
+    uint8_t untagged_front[32768];
+    uint8_t conflict_front[32768];
+    uint8_t other_front[32768];
 
-    size_t old_sz = build_synth_pabl_v4(old_front, sizeof(old_front), 0x11, 1);
-    size_t new_sz = build_synth_pabl_v4(new_front, sizeof(new_front), 0x22, 1);
-    size_t bad_sz = build_synth_pabl_v4(bad_front, sizeof(bad_front), 0x33, 0);
+    const char *tb522_cmd = "pabl_fb.device=sm8750/lenovo-tb522 pabl_fb.aliases=mojito,TB522FU,lenovo-tb522";
+    const char *dada_cmd = "pabl_fb.device=sm8750/xiaomi-dada pabl_fb.aliases=dada,24129PN74C,Xiaomi%2015,xiaomi-dada";
+    const char *conflict_cmd = "pabl_fb.device=sm8750/lenovo-tb522 pabl_fb.device=sm8750/xiaomi-dada";
+
+    size_t old_sz = build_synth_pabl_v4(old_front, sizeof(old_front), 0x11, 1, NULL);
+    size_t new_sz = build_synth_pabl_v4(new_front, sizeof(new_front), 0x22, 1, tb522_cmd);
+    size_t bad_sz = build_synth_pabl_v4(bad_front, sizeof(bad_front), 0x33, 0, tb522_cmd);
+    size_t untagged_sz = build_synth_pabl_v4(untagged_front, sizeof(untagged_front), 0x44, 1, NULL);
+    size_t conflict_sz = build_synth_pabl_v4(conflict_front, sizeof(conflict_front), 0x55, 1, conflict_cmd);
+    size_t other_sz = build_synth_pabl_v4(other_front, sizeof(other_front), 0x66, 1, dada_cmd);
 
     uint64_t pure_end = 0;
     uint32_t hdr_ver = 0;
 
-    /* 1. Valid synthetic PABL-FB v4 */
+    /* 1. Valid synthetic PABL-FB v4 with device identity in cmdline */
     assert(pabl_validate_front_pabl_buf(new_front, new_sz, &pure_end, &hdr_ver, err, sizeof(err)) == 0);
     assert(hdr_ver == 4U && pure_end == new_sz);
 
-    /* 2. Reject missing _FVH, corrupt gzip, non-zero trailing, and oversized */
+    pabl_boot_device_id_t dev_id;
+    assert(pabl_extract_boot_cmdline_device(new_front, new_sz, &dev_id, err, sizeof(err)) == 0);
+    assert(strcmp(dev_id.device_spec, "sm8750/lenovo-tb522") == 0);
+    assert(dev_id.alias_count == 3U);
+
+    pabl_boot_device_id_t dada_id;
+    assert(pabl_extract_boot_cmdline_device(other_front, other_sz, &dada_id, err, sizeof(err)) == 0);
+    assert(strcmp(dada_id.device_spec, "sm8750/xiaomi-dada") == 0);
+    const char *dada_space_cand[] = { "Xiaomi 15" };
+    assert(pabl_match_boot_device_id(&dada_id, dada_space_cand, 1, NULL, err, sizeof(err)) == 0);
+
+    /* Device match matrix */
+    const char *tb522_cands[] = { "mojito", "TB522FU" };
+    const char *dada_cands[] = { "dada", "24129PN74C" };
+    assert(pabl_match_boot_device_id(&dev_id, tb522_cands, 2, NULL, err, sizeof(err)) == 0);
+    assert(pabl_match_boot_device_id(&dev_id, tb522_cands, 2, "sm8750/lenovo-tb522", err, sizeof(err)) == 0);
+    assert(pabl_match_boot_device_id(&dev_id, dada_cands, 2, NULL, err, sizeof(err)) != 0);
+    assert(pabl_match_boot_device_id(&dada_id, tb522_cands, 2, NULL, err, sizeof(err)) != 0);
+    assert(pabl_match_boot_device_id(&dada_id, dada_cands, 2, "sm8750/lenovo-tb522", err, sizeof(err)) != 0);
+    assert(pabl_match_boot_device_id(&dev_id, NULL, 0, NULL, err, sizeof(err)) != 0);
+    assert(pabl_match_boot_device_id(&dev_id, NULL, 0, "sm8750/lenovo-tb522", err, sizeof(err)) == 0);
+
+    /* 2. Reject missing pabl_fb.device=, conflicting device tags, missing _FVH, corrupt gzip, non-zero trailing */
+    assert(pabl_validate_front_pabl_buf(untagged_front, untagged_sz, &pure_end, &hdr_ver, err, sizeof(err)) != 0);
+    assert(pabl_validate_front_pabl_buf(conflict_front, conflict_sz, &pure_end, &hdr_ver, err, sizeof(err)) != 0);
     assert(pabl_validate_front_pabl_buf(bad_front, bad_sz, &pure_end, &hdr_ver, err, sizeof(err)) != 0);
 
     uint8_t corrupt_gz[32768];
@@ -145,6 +185,10 @@ int main(int argc, char **argv)
     pabl_trailing_boot_meta_t probed_meta;
     assert(pabl_slot_hosts_pabl_fb_fd(fda, &f_end, &had_tr, &probed_meta, err, sizeof(err)) == 0);
     assert(had_tr == 1 && f_end == old_sz);
+    pabl_boot_device_id_t slot_dev;
+    int has_slot_dev = -1;
+    assert(pabl_extract_slot_pabl_device_fd(fda, &slot_dev, &has_slot_dev, err, sizeof(err)) == 0);
+    assert(has_slot_dev == 0);
     assert(pabl_slot_hosts_pabl_fb_fd(fdb, &f_end, &had_tr, &probed_meta, err, sizeof(err)) != 0);
 
     /* 4. Flash new front image onto boot_a and verify preservation */
@@ -153,6 +197,8 @@ int main(int argc, char **argv)
     assert(pabl_flash_front_pabl_fd(fda, new_front, new_sz, new_sz,
                                     &preserved, &tr_after, err, sizeof(err)) == 0);
     assert(preserved == 1 && tr_after == tr_sz);
+    assert(pabl_extract_slot_pabl_device_fd(fda, &slot_dev, &has_slot_dev, err, sizeof(err)) == 0);
+    assert(has_slot_dev == 1 && strcmp(slot_dev.device_spec, "sm8750/lenovo-tb522") == 0);
 
     uint8_t *after = malloc(part_sz);
     assert(after);

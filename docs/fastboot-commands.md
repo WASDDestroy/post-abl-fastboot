@@ -73,6 +73,7 @@ fastboot fetch raw_boot[_a|_b] out.img
 使用限制：
 
 - `fastboot erase pabl_fb[_a|_b|_ab]` 会被拒绝，如需清空整个物理分区请改用 `erase raw_boot`。
+- `fastboot flash pabl_fb[_a|_b|_ab]` 强制校验镜像 BootImg v4 头命令行中的 `pabl_fb.device=` 与当前设备（可通过 `fastboot getvar pabl-fb-device` 查看）一致，且为有效 PABL-FB UEFI 镜像；缺少设备标识或机型不匹配时直接拒绝刷入，不提供强制跳过开关。
 - 刷入 `boot` / `kernel_boot` 时仅接受未稀疏化的原始 Android Boot Image（v0–v4），并会拒绝将 PABL-FB 镜像误刷入尾随区。
 - `fastboot fetch boot[_a|_b]` 始终导出完整物理 `boot` 分区（与 `fetch raw_boot[_a|_b]` 一致）。
 

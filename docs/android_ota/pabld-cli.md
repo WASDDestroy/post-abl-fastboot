@@ -47,7 +47,7 @@
 | `pabld list-dir [--json] [--all] [path]` | 单层高速列目录（在 `/data/media/0` 存在时绕过 Android FUSE 并映射回 `/storage/emulated/0/...`），默认仅返回非隐藏目录与 `.img` 文件。 |
 | `pabld fetch-url <url> <--out <path>\|--stdout> [--sha256 <64hex>] [--min-size <bytes>] [--max-size <bytes>] [--timeout <sec>] [--ca-file <path>] [--ca-dir <dir>] [--no-curl] [--json]` | 通过系统 `curl`（优先）或内置 HTTP/1.1 + `dlopen` TLS 引擎无 CORS 下载，支持重定向、代理、大小上限、SHA-256 校验与原子落盘。 |
 | `pabld stage-b64 [--target pabl\|import\|plugin] <--begin b64\|--append b64\|--begin-stdin\|--append-stdin\|--commit\|--abort>` | 将 WebUI 上传的 PABL-FB 镜像（`pabl`，上限 `0x7FF000`）、通用导入镜像（`import`，上限 128 MiB）或插件包（`plugin`，上限 32 MiB）分片暂存至 `/data/adb/pabl_ota/work/`（stdin 通道单次上限 4 MiB）。 |
-| `pabld flash-pabl <img_path> [--sha256 <64hex>] [--slot auto\|a\|b\|ab]` | 校验并就地更新包含 PABL-FB 的槽位前段（刷前备份、写后全量回读 SHA-256 与 `PABT` 校验，异常自动回滚），完成后更新 `pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。 |
+| `pabld flash-pabl <img_path> [--sha256 <64hex>] [--slot auto\|a\|b\|ab]` | 校验 BootImg v3/v4 头 `pabl_fb.device=` / `pabl_fb.aliases=` 与当前机型及目标槽位已装固件标识一致（不可跳过），并就地更新包含 PABL-FB 的槽位前段（刷前备份、写后全量回读 SHA-256 与 `PABT` 校验，异常自动回滚），完成后更新 `pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。 |
 
 ## `misc` 联动与重启控制
 

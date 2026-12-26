@@ -263,6 +263,8 @@ cat > "${FB_VER_TMP}" <<EOF
 #define PABL_FB_GIT_SHA1         "${GIT_SHA1}"
 #define PABL_FB_BUILD_DATE       "${BUILD_DATE}"
 #define PABL_FB_VERSION_STR      "${PABL_FB_VERSION_STR}"
+#define PABL_FB_DEVICE_SPEC      "${CFG_DEVICE_SPEC}"
+#define PABL_FB_DEVICE_NAME      "${TARGET_DEVICE}"
 
 #endif /* __FASTBOOT_VERSION_INFO_H__ */
 EOF
@@ -510,7 +512,8 @@ EOF
         -o "${PACKED_IMG}" \
         --pagesize "${CFG_BOOTIMG_PAGESIZE}" \
         --os_version "${CFG_BOOTIMG_OS_VER}" \
-        --os_patch_level "${CFG_BOOTIMG_OS_PATCH}"
+        --os_patch_level "${CFG_BOOTIMG_OS_PATCH}" \
+        --cmdline "${CFG_BOOTIMG_CMDLINE}"
 else
     python3 PythonLibs/mkbootimg.py \
         --header_version "${CFG_BOOTIMG_HV}" \
@@ -518,7 +521,8 @@ else
         -o "${PACKED_IMG}" \
         --pagesize "${CFG_BOOTIMG_PAGESIZE}" \
         --os_version "${CFG_BOOTIMG_OS_VER}" \
-        --os_patch_level "${CFG_BOOTIMG_OS_PATCH}"
+        --os_patch_level "${CFG_BOOTIMG_OS_PATCH}" \
+        --cmdline "${CFG_BOOTIMG_CMDLINE}"
 fi
 
 # Clean stale legacy flat outputs in output/

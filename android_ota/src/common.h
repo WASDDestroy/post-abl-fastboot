@@ -12,6 +12,9 @@ extern "C" {
 #define PABL_BOOT_META_OFFSET       0x007FF000ULL
 #define PABL_BOOT_PAYLOAD_OFFSET    0x00800000ULL
 #define PABL_BOOT_PAGE_SIZE         4096ULL
+#define PABL_BOOT_CMDLINE_OFFSET    44U
+#define PABL_BOOT_CMDLINE_SIZE      1536U
+#define PABL_MAX_BOOT_ALIASES       16U
 
 #define PABL_TRAILING_BOOT_MAGIC    0x54424150U /* 'PABT' */
 #define PABL_TRAILING_BOOT_VERSION  1U
@@ -304,6 +307,22 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
                                      const uint8_t *expected_pk_sha256,
                                      uint8_t out_reconstructed_sha256[32],
                                      char *err, size_t err_sz);
+typedef struct {
+    char   device_spec[64];
+    char   aliases[PABL_MAX_BOOT_ALIASES][64];
+    size_t alias_count;
+} pabl_boot_device_id_t;
+
+int pabl_extract_boot_cmdline_device(const uint8_t *buf, size_t size,
+                                     pabl_boot_device_id_t *out,
+                                     char *err, size_t err_sz);
+int pabl_extract_slot_pabl_device_fd(int fd, pabl_boot_device_id_t *out,
+                                     int *out_has_device,
+                                     char *err, size_t err_sz);
+int pabl_match_boot_device_id(const pabl_boot_device_id_t *img_id,
+                              const char *const *local_cands, size_t local_cnt,
+                              const char *installed_device_spec,
+                              char *err, size_t err_sz);
 int pabl_validate_front_pabl_buf(const uint8_t *buf, size_t size, uint64_t *out_pure_end,
                                  uint32_t *out_hdr_ver, char *err, size_t err_sz);
 int pabl_slot_hosts_pabl_fb_fd(int fd, uint64_t *out_front_end, int *out_had_trailing,

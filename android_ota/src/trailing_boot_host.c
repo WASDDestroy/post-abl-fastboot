@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 #include "common.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -879,6 +881,235 @@ static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *
     return verify_pabl_uefi_kernel_magic_ex(kbuf, ksz, 1, err, err_sz);
 }
 
+static int is_safe_device_spec_char(unsigned char ch)
+{
+    return isalnum(ch) || ch == '.' || ch == '_' || ch == '-' || ch == '/';
+}
+
+static int decode_alias_token(const char *src, size_t len, char *out, size_t out_sz)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '%' && i + 2U < len && src[i + 1U] == '2' && src[i + 2U] == '0') {
+            c = ' ';
+            i += 2U;
+        }
+        if (c < 0x20U || c > 0x7EU || o + 1U >= out_sz) {
+            return -1;
+        }
+        out[o++] = (char)c;
+    }
+    out[o] = '\0';
+    return (o > 0U) ? 0 : -1;
+}
+
+int pabl_extract_boot_cmdline_device(const uint8_t *buf, size_t size,
+                                     pabl_boot_device_id_t *out,
+                                     char *err, size_t err_sz)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (!buf || size < PABL_BOOT_PAGE_SIZE) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid boot header buffer");
+        return -1;
+    }
+    if (memcmp(buf, "ANDROID!", 8) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "missing ANDROID! magic");
+        return -1;
+    }
+    uint32_t ver = read_le32(buf + 40);
+    if (ver != 3U && ver != 4U) {
+        if (err && err_sz) snprintf(err, err_sz, "PABL-FB requires BootImg v3/v4 (got v%u)", ver);
+        return -1;
+    }
+
+    char cmdline[PABL_BOOT_CMDLINE_SIZE + 1];
+    memcpy(cmdline, buf + PABL_BOOT_CMDLINE_OFFSET, PABL_BOOT_CMDLINE_SIZE);
+    cmdline[PABL_BOOT_CMDLINE_SIZE] = '\0';
+
+    pabl_boot_device_id_t parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    int has_device = 0;
+
+    static const char k_dev_pfx[] = "pabl_fb.device=";
+    static const char k_ali_pfx[] = "pabl_fb.aliases=";
+    const size_t dev_pfx_len = sizeof(k_dev_pfx) - 1U;
+    const size_t ali_pfx_len = sizeof(k_ali_pfx) - 1U;
+
+    const char *p = cmdline;
+    while (*p != '\0') {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (*p == '\0') break;
+        const char *tok = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+        size_t tlen = (size_t)(p - tok);
+
+        if (tlen >= dev_pfx_len && strncmp(tok, k_dev_pfx, dev_pfx_len) == 0) {
+            const char *val = tok + dev_pfx_len;
+            size_t vlen = tlen - dev_pfx_len;
+            if (vlen == 0 || vlen >= sizeof(parsed.device_spec)) {
+                if (err && err_sz) snprintf(err, err_sz, "invalid pabl_fb.device in boot header cmdline");
+                return -1;
+            }
+            char cur[64];
+            for (size_t i = 0; i < vlen; i++) {
+                if (!is_safe_device_spec_char((unsigned char)val[i])) {
+                    if (err && err_sz) snprintf(err, err_sz, "invalid pabl_fb.device character in boot header cmdline");
+                    return -1;
+                }
+                cur[i] = val[i];
+            }
+            cur[vlen] = '\0';
+            if (has_device) {
+                if (strcasecmp(parsed.device_spec, cur) != 0) {
+                    if (err && err_sz) snprintf(err, err_sz, "conflicting pabl_fb.device in boot header cmdline");
+                    return -1;
+                }
+            } else {
+                snprintf(parsed.device_spec, sizeof(parsed.device_spec), "%s", cur);
+                has_device = 1;
+            }
+        } else if (tlen > ali_pfx_len && strncmp(tok, k_ali_pfx, ali_pfx_len) == 0) {
+            const char *cur = tok + ali_pfx_len;
+            const char *end = tok + tlen;
+            while (cur < end) {
+                const char *comma = memchr(cur, ',', (size_t)(end - cur));
+                const char *item_end = comma ? comma : end;
+                size_t ilen = (size_t)(item_end - cur);
+                if (ilen > 0U && parsed.alias_count < PABL_MAX_BOOT_ALIASES) {
+                    char dec[64];
+                    if (decode_alias_token(cur, ilen, dec, sizeof(dec)) == 0) {
+                        int dup = 0;
+                        for (size_t k = 0; k < parsed.alias_count; k++) {
+                            if (strcasecmp(parsed.aliases[k], dec) == 0) {
+                                dup = 1;
+                                break;
+                            }
+                        }
+                        if (!dup) {
+                            snprintf(parsed.aliases[parsed.alias_count],
+                                     sizeof(parsed.aliases[0]), "%s", dec);
+                            parsed.alias_count++;
+                        }
+                    }
+                }
+                if (!comma) break;
+                cur = comma + 1;
+            }
+        }
+    }
+
+    if (!has_device) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "PABL-FB image missing pabl_fb.device= in boot header cmdline");
+        }
+        return -1;
+    }
+
+    if (out) *out = parsed;
+    return 0;
+}
+
+int pabl_extract_slot_pabl_device_fd(int fd, pabl_boot_device_id_t *out,
+                                     int *out_has_device,
+                                     char *err, size_t err_sz)
+{
+    if (out) memset(out, 0, sizeof(*out));
+    if (out_has_device) *out_has_device = 0;
+
+    uint8_t hdr[PABL_BOOT_PAGE_SIZE];
+    if (pread_full(fd, hdr, sizeof(hdr), 0) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "failed reading slot boot header");
+        return -1;
+    }
+    char tmp_err[128] = {0};
+    pabl_boot_device_id_t parsed;
+    if (pabl_extract_boot_cmdline_device(hdr, sizeof(hdr), &parsed, tmp_err, sizeof(tmp_err)) == 0) {
+        if (out) *out = parsed;
+        if (out_has_device) *out_has_device = 1;
+    }
+    return 0;
+}
+
+static int boot_device_id_accepts_candidate(const pabl_boot_device_id_t *img_id, const char *cand)
+{
+    if (!img_id || !cand || !cand[0]) return 0;
+    if (strcasecmp(img_id->device_spec, cand) == 0) return 1;
+    const char *slash = strrchr(img_id->device_spec, '/');
+    if (slash && slash[1] && strcasecmp(slash + 1, cand) == 0) return 1;
+    for (size_t i = 0; i < img_id->alias_count; i++) {
+        if (strcasecmp(img_id->aliases[i], cand) == 0) return 1;
+    }
+    return 0;
+}
+
+int pabl_match_boot_device_id(const pabl_boot_device_id_t *img_id,
+                              const char *const *local_cands, size_t local_cnt,
+                              const char *installed_device_spec,
+                              char *err, size_t err_sz)
+{
+    if (!img_id || !img_id->device_spec[0]) {
+        if (err && err_sz) snprintf(err, err_sz, "image missing pabl_fb.device=");
+        return -1;
+    }
+
+    if (installed_device_spec && installed_device_spec[0]) {
+        if (strcasecmp(img_id->device_spec, installed_device_spec) != 0) {
+            if (err && err_sz) {
+                snprintf(err, err_sz,
+                         "device mismatch: image '%s' does not match installed slot '%s'",
+                         img_id->device_spec, installed_device_spec);
+            }
+            return -1;
+        }
+    }
+
+    size_t valid_cands = 0;
+    for (size_t i = 0; i < local_cnt; i++) {
+        if (!local_cands[i] || !local_cands[i][0]) continue;
+        if (strcasecmp(local_cands[i], "unknown") == 0 ||
+            strcasecmp(local_cands[i], "auto") == 0) {
+            continue;
+        }
+        valid_cands++;
+        if (boot_device_id_accepts_candidate(img_id, local_cands[i])) {
+            return 0;
+        }
+    }
+
+    if (valid_cands == 0) {
+        if (installed_device_spec && installed_device_spec[0]) {
+            return 0;
+        }
+        if (err && err_sz) {
+            snprintf(err, err_sz,
+                     "cannot determine local device codename to verify image '%s'",
+                     img_id->device_spec);
+        }
+        return -1;
+    }
+
+    if (err && err_sz) {
+        char joined[192] = {0};
+        size_t pos = 0;
+        for (size_t i = 0; i < local_cnt; i++) {
+            if (!local_cands[i] || !local_cands[i][0]) continue;
+            if (strcasecmp(local_cands[i], "unknown") == 0 ||
+                strcasecmp(local_cands[i], "auto") == 0) {
+                continue;
+            }
+            int w = snprintf(joined + pos, sizeof(joined) - pos, "%s%s",
+                             (pos > 0U) ? "," : "", local_cands[i]);
+            if (w <= 0 || (size_t)w >= sizeof(joined) - pos) break;
+            pos += (size_t)w;
+        }
+        snprintf(err, err_sz,
+                 "device mismatch: image '%s' does not match this device (%s)",
+                 img_id->device_spec, joined[0] ? joined : "unknown");
+    }
+    return -1;
+}
+
 int pabl_validate_front_pabl_buf(const uint8_t *buf, size_t size, uint64_t *out_pure_end,
                                  uint32_t *out_hdr_ver, char *err, size_t err_sz)
 {
@@ -909,6 +1140,9 @@ int pabl_validate_front_pabl_buf(const uint8_t *buf, size_t size, uint64_t *out_
     }
     if ((uint64_t)PABL_BOOT_PAGE_SIZE + ksz > pure_end) {
         snprintf(err, err_sz, "kernel_size out of bounds");
+        return -1;
+    }
+    if (pabl_extract_boot_cmdline_device(buf, size, NULL, err, err_sz) != 0) {
         return -1;
     }
     if (verify_pabl_uefi_kernel_magic(buf + PABL_BOOT_PAGE_SIZE, ksz, err, err_sz) != 0) {

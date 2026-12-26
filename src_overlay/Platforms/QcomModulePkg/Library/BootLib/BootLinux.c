@@ -223,6 +223,60 @@ ReadFdtAddressProp (
   return FALSE;
 }
 
+STATIC VOID
+StripCmdlineTokensWithPrefix (
+  IN OUT CHAR8       *Cmdline,
+  IN     CONST CHAR8 *Prefix
+  )
+{
+  UINTN PrefixLen;
+  CHAR8 *ReadPtr;
+  CHAR8 *WritePtr;
+
+  if ((Cmdline == NULL) || (Prefix == NULL) || (Prefix[0] == '\0')) {
+    return;
+  }
+
+  PrefixLen = AsciiStrLen (Prefix);
+  ReadPtr = Cmdline;
+  WritePtr = Cmdline;
+
+  while (*ReadPtr != '\0') {
+    CHAR8 *TokStart;
+    UINTN TokLen;
+
+    while ((*ReadPtr == ' ') || (*ReadPtr == '\t') ||
+           (*ReadPtr == '\r') || (*ReadPtr == '\n')) {
+      ReadPtr++;
+    }
+    if (*ReadPtr == '\0') {
+      break;
+    }
+
+    TokStart = ReadPtr;
+    while ((*ReadPtr != '\0') && (*ReadPtr != ' ') && (*ReadPtr != '\t') &&
+           (*ReadPtr != '\r') && (*ReadPtr != '\n')) {
+      ReadPtr++;
+    }
+    TokLen = (UINTN)(ReadPtr - TokStart);
+
+    if ((TokLen >= PrefixLen) &&
+        (AsciiStrnCmp (TokStart, Prefix, PrefixLen) == 0)) {
+      continue;
+    }
+
+    if (WritePtr != Cmdline) {
+      *WritePtr++ = ' ';
+    }
+    if (WritePtr != TokStart) {
+      CopyMem (WritePtr, TokStart, TokLen);
+    }
+    WritePtr += TokLen;
+  }
+
+  *WritePtr = '\0';
+}
+
 VOID
 CaptureStockAblHandoff (
   VOID
@@ -313,6 +367,8 @@ CaptureStockAblHandoff (
         mStockAblCmdLine[CopyLen - 1] = '\0';
         CopyLen--;
       }
+      StripCmdlineTokensWithPrefix (mStockAblCmdLine, "pabl_fb.device=");
+      StripCmdlineTokensWithPrefix (mStockAblCmdLine, "pabl_fb.aliases=");
     }
   }
 

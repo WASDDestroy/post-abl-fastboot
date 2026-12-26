@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #ifdef __ANDROID__
@@ -885,6 +886,42 @@ int pabld_cmd_stage_b64(int argc, char **argv)
     return 0;
 }
 
+static void push_local_device_candidate(char storage[][64], const char *ptrs[],
+                                        size_t max_cnt, size_t *cnt, const char *val)
+{
+    if (!val || !val[0] || !cnt || *cnt >= max_cnt) return;
+    if (strcasecmp(val, "unknown") == 0 || strcasecmp(val, "auto") == 0) return;
+    for (size_t i = 0; i < *cnt; i++) {
+        if (strcasecmp(storage[i], val) == 0) return;
+    }
+    snprintf(storage[*cnt], 64, "%s", val);
+    ptrs[*cnt] = storage[*cnt];
+    (*cnt)++;
+}
+
+static size_t collect_local_flash_device_candidates(char storage[8][64], const char *ptrs[8])
+{
+    static const char *const k_props[] = {
+        "ro.product.vendor.device",
+        "ro.product.device",
+        "ro.product.odm.device",
+        "ro.build.product",
+        "ro.product.vendor.model",
+        "ro.product.model",
+    };
+    size_t cnt = 0;
+    for (size_t i = 0; i < sizeof(k_props) / sizeof(k_props[0]); i++) {
+        char val[64] = {0};
+        pabld_read_android_prop_or_fallback(k_props[i], val, sizeof(val));
+        push_local_device_candidate(storage, ptrs, 8, &cnt, val);
+    }
+    if (cnt == 0) {
+        const pabld_config_t *cfg = pabld_cfg();
+        push_local_device_candidate(storage, ptrs, 8, &cnt, cfg->device_id);
+    }
+    return cnt;
+}
+
 int pabld_cmd_flash_pabl(int argc, char **argv)
 {
     if (argc < 3) {
@@ -984,6 +1021,18 @@ int pabld_cmd_flash_pabl(int argc, char **argv)
         return 1;
     }
 
+    pabl_boot_device_id_t img_dev;
+    if (pabl_extract_boot_cmdline_device(img_buf, (size_t)img_sz, &img_dev, err, sizeof(err)) != 0) {
+        free(img_buf);
+        fprintf(stderr, "flash-pabl: device metadata check failed: %s\n", err);
+        return 1;
+    }
+
+    pabld_load_config();
+    char local_cand_buf[8][64];
+    const char *local_cand_ptrs[8];
+    size_t local_cand_cnt = collect_local_flash_device_candidates(local_cand_buf, local_cand_ptrs);
+
     int active_slot = pabld_detect_active_slot();
     int want_a = 0, want_b = 0;
     if (strcmp(slot_mode, "auto") == 0) {
@@ -1018,23 +1067,66 @@ int pabld_cmd_flash_pabl(int argc, char **argv)
         if (want_b) order[order_cnt++] = 1;
     }
 
-    int flashed_active = 0;
+    /* Pre-flight resolve target paths & strictly verify device match before writing any slot. */
+    char target_paths[2][PATH_MAX];
+    int checked_installed_tag = 0;
     for (size_t i = 0; i < order_cnt; i++) {
         int s = order[i];
         const char *sfx = pabld_slot_suffix(s);
         const char *ovr = (s == 0) ? boot_a_ovr : boot_b_ovr;
-        char part_path[PATH_MAX];
         if (ovr && ovr[0]) {
-            snprintf(part_path, sizeof(part_path), "%s", ovr);
+            snprintf(target_paths[i], sizeof(target_paths[i]), "%s", ovr);
         } else {
             char pname[32];
             snprintf(pname, sizeof(pname), "boot%s", sfx);
-            if (pabld_resolve_real_part_dev(pname, part_path, sizeof(part_path)) != 0) {
+            if (pabld_resolve_real_part_dev(pname, target_paths[i], sizeof(target_paths[i])) != 0) {
                 free(img_buf);
                 fprintf(stderr, "flash-pabl: cannot resolve %s\n", pname);
                 return 1;
             }
         }
+
+        int pfd = open(target_paths[i], O_RDONLY | O_CLOEXEC);
+        if (pfd < 0) {
+            free(img_buf);
+            fprintf(stderr, "flash-pabl: open %s failed: %s\n", target_paths[i], strerror(errno));
+            return 1;
+        }
+        pabl_boot_device_id_t slot_dev;
+        int has_slot_dev = 0;
+        if (pabl_extract_slot_pabl_device_fd(pfd, &slot_dev, &has_slot_dev, err, sizeof(err)) != 0) {
+            close(pfd);
+            free(img_buf);
+            fprintf(stderr, "flash-pabl: failed inspecting boot%s (%s): %s\n",
+                    sfx, target_paths[i], err);
+            return 1;
+        }
+        close(pfd);
+
+        if (has_slot_dev) {
+            checked_installed_tag = 1;
+            if (pabl_match_boot_device_id(&img_dev, local_cand_ptrs, local_cand_cnt,
+                                          slot_dev.device_spec, err, sizeof(err)) != 0) {
+                free(img_buf);
+                fprintf(stderr, "flash-pabl: %s\n", err);
+                return 1;
+            }
+        }
+    }
+    if (!checked_installed_tag) {
+        if (pabl_match_boot_device_id(&img_dev, local_cand_ptrs, local_cand_cnt,
+                                      NULL, err, sizeof(err)) != 0) {
+            free(img_buf);
+            fprintf(stderr, "flash-pabl: %s\n", err);
+            return 1;
+        }
+    }
+
+    int flashed_active = 0;
+    for (size_t i = 0; i < order_cnt; i++) {
+        int s = order[i];
+        const char *sfx = pabld_slot_suffix(s);
+        const char *part_path = target_paths[i];
 
         struct stat st;
         int is_blk = (stat(part_path, &st) == 0 && S_ISBLK(st.st_mode));

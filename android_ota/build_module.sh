@@ -1669,7 +1669,115 @@ for lang, bundle in (("en", en), ("zh-CN", zh)):
         for term in forbidden_locale_terms:
             assert term not in val, f"Technical detail '{term}' leaked in {lang}[{key}]: {val}"
 
-print(f"test_config_policy & i18n_parity & webui_init & list_dir & fetch_url & hot_install: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
+    # End-to-end pabld flash-pabl device identity enforcement tests (no bypass flag)
+    import gzip as _gzip
+    import struct as _struct
+
+    def _build_pabl_v4(fill_byte: int, cmdline: str) -> bytes:
+        raw = bytearray((i * 131 + fill_byte) & 0xFF for i in range(4096))
+        raw[0x38:0x3C] = b"ARMd"
+        raw[0x98:0x9C] = b"_FVH"
+        gz = _gzip.compress(bytes(raw), compresslevel=6)
+        hdr = bytearray(4096)
+        hdr[0:8] = b"ANDROID!"
+        _struct.pack_into("<I", hdr, 8, len(gz))
+        _struct.pack_into("<I", hdr, 12, 0)
+        _struct.pack_into("<I", hdr, 20, 1584)
+        _struct.pack_into("<I", hdr, 40, 4)
+        if cmdline:
+            cb = cmdline.encode("ascii")
+            hdr[44 : 44 + len(cb)] = cb
+        _struct.pack_into("<I", hdr, 1580, 0)
+        pad = (4096 - (len(gz) % 4096)) % 4096
+        return bytes(hdr) + gz + (b"\x00" * pad)
+
+    fp_dir = os.path.join(td, "flash_pabl_e2e")
+    mock_bin = os.path.join(fp_dir, "mock_bin")
+    pinned_dir = os.path.join(fp_dir, "pinned")
+    os.makedirs(mock_bin, exist_ok=True)
+    os.makedirs(pinned_dir, exist_ok=True)
+
+    mock_getprop = os.path.join(mock_bin, "getprop")
+    with open(mock_getprop, "w", encoding="utf-8") as mf:
+        mf.write(
+            "#!/bin/sh\n"
+            "case \"$1\" in\n"
+            "  ro.product.vendor.device) echo \"${MOCK_VENDOR_DEV:-}\" ;;\n"
+            "  ro.product.device) echo \"${MOCK_PROP_DEV:-}\" ;;\n"
+            "  ro.product.model) echo \"${MOCK_PROP_MODEL:-}\" ;;\n"
+            "  *) echo \"\" ;;\n"
+            "esac\n"
+        )
+    os.chmod(mock_getprop, 0o755)
+
+    slot_a_path = os.path.join(fp_dir, "boot_a.img")
+    legacy_front = _build_pabl_v4(0x11, "")
+    with open(slot_a_path, "wb") as sf:
+        sf.write(legacy_front)
+        sf.truncate(9 * 1024 * 1024)
+
+    img_tb522 = os.path.join(fp_dir, "tb522.img")
+    img_dada = os.path.join(fp_dir, "dada.img")
+    img_untagged = os.path.join(fp_dir, "untagged.img")
+    tb522_bytes = _build_pabl_v4(0x22, "pabl_fb.device=sm8750/lenovo-tb522 pabl_fb.aliases=mojito,TB522FU,lenovo-tb522")
+    dada_bytes = _build_pabl_v4(0x33, "pabl_fb.device=sm8750/xiaomi-dada pabl_fb.aliases=dada,24129PN74C,Xiaomi%2015")
+    with open(img_tb522, "wb") as f:
+        f.write(tb522_bytes)
+    with open(img_dada, "wb") as f:
+        f.write(dada_bytes)
+    with open(img_untagged, "wb") as f:
+        f.write(_build_pabl_v4(0x44, ""))
+
+    fp_env = os.environ.copy()
+    fp_env["PATH"] = mock_bin + ":" + fp_env.get("PATH", "")
+    fp_env["PABL_ACTIVE_SLOT"] = "a"
+    fp_env["MOCK_VENDOR_DEV"] = "mojito"
+    fp_env["MOCK_PROP_DEV"] = "mojito"
+    fp_env["MOCK_PROP_MODEL"] = "TB522FU"
+
+    # Reject untagged legacy image
+    r_untagged = subprocess.run(
+        [pabld_host, "flash-pabl", img_untagged, "--slot", "a", "--boot-a", slot_a_path, "--pinned-dir", pinned_dir],
+        env=fp_env, capture_output=True, text=True,
+    )
+    assert r_untagged.returncode != 0 and "pabl_fb.device=" in (r_untagged.stderr + r_untagged.stdout), (
+        f"Expected untagged image rejection, got rc={r_untagged.returncode} err={r_untagged.stderr!r}"
+    )
+
+    # Reject wrong-device image before modifying slot
+    r_wrong = subprocess.run(
+        [pabld_host, "flash-pabl", img_dada, "--slot", "a", "--boot-a", slot_a_path, "--pinned-dir", pinned_dir],
+        env=fp_env, capture_output=True, text=True,
+    )
+    assert r_wrong.returncode != 0 and "device mismatch" in (r_wrong.stderr + r_wrong.stdout), (
+        f"Expected device mismatch rejection, got rc={r_wrong.returncode} err={r_wrong.stderr!r}"
+    )
+    with open(slot_a_path, "rb") as sf:
+        assert sf.read(len(legacy_front)) == legacy_front, "Slot modified despite device mismatch!"
+
+    # Accept matching device image upgrading legacy untagged slot
+    r_ok = subprocess.run(
+        [pabld_host, "flash-pabl", img_tb522, "--slot", "a", "--boot-a", slot_a_path, "--pinned-dir", pinned_dir],
+        env=fp_env, capture_output=True, text=True,
+    )
+    assert r_ok.returncode == 0, f"Expected matching flash-pabl success, got rc={r_ok.returncode} err={r_ok.stderr!r}"
+    with open(slot_a_path, "rb") as sf:
+        assert sf.read(len(tb522_bytes)) == tb522_bytes, "Matched PABL-FB bytes not written to slot!"
+
+    # Once slot carries pabl_fb.device=sm8750/lenovo-tb522, even spoofed getprop for dada must be rejected
+    spoof_env = fp_env.copy()
+    spoof_env["MOCK_VENDOR_DEV"] = "dada"
+    spoof_env["MOCK_PROP_DEV"] = "dada"
+    spoof_env["MOCK_PROP_MODEL"] = "Xiaomi 15"
+    r_spoof = subprocess.run(
+        [pabld_host, "flash-pabl", img_dada, "--slot", "a", "--boot-a", slot_a_path, "--pinned-dir", pinned_dir],
+        env=spoof_env, capture_output=True, text=True,
+    )
+    assert r_spoof.returncode != 0 and "installed slot" in (r_spoof.stderr + r_spoof.stdout), (
+        f"Expected installed-slot mismatch rejection, got rc={r_spoof.returncode} err={r_spoof.stderr!r}"
+    )
+
+print(f"test_config_policy & i18n_parity & webui_init & list_dir & fetch_url & hot_install & flash_pabl_device: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
 PY
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."

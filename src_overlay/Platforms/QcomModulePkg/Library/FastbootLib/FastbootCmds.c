@@ -108,6 +108,9 @@ found at
 #ifndef PABL_FB_VERSION_CODE_STR
 #define PABL_FB_VERSION_CODE_STR "0"
 #endif
+#ifndef PABL_FB_DEVICE_SPEC
+#define PABL_FB_DEVICE_SPEC "unknown"
+#endif
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UnlockMenu.h>
 #include <Library/BootLinux.h>
@@ -7249,6 +7252,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
   FastbootPublishVar ("pabl-fb-version", PABL_FB_VERSION_NAME);
   FastbootPublishVar ("pabl-fb-version-code", PABL_FB_VERSION_CODE_STR);
+  FastbootPublishVar ("pabl-fb-device", PABL_FB_DEVICE_SPEC);
   BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
   AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                BatteryVoltage);

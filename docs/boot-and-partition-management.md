@@ -89,7 +89,8 @@ UFS `misc` 分区按偏移物理隔离各类跨层状态（结构体字段与 CR
 
 关键边界与保护规则：
 
-- 操作 `boot[_a|_b|_ab]` 时，`fastboot flash boot` 与 `erase boot` 固定重定向至尾随区（并拒绝写入 PABL-FB 自身）；`fastboot flash pabl_fb` 仅写前段且不触碰 `0x7FF000` 元数据与尾随内核（`erase pabl_fb` 被拒绝）；整分区还原或擦除物理 `boot` 须显式使用 `raw_boot[_a|_b|_ab]`。
+- 操作 `boot[_a|_b|_ab]` 时，`fastboot flash boot` 与 `erase boot` 固定重定向至尾随区（并拒绝写入 PABL-FB 自身）；`fastboot flash pabl_fb` 仅写前段且不触碰 `0x7FF000` 元数据与尾随内核（`erase pabl_fb` 被拒绝），刷入前会强制校验镜像 BootImg v4 头命令行中的 `pabl_fb.device=` 与当前运行固件的设备标识完全一致（无强制跳过开关），并拒绝非 UEFI/PABL-FB 镜像；整分区还原或擦除物理 `boot` 须显式使用 `raw_boot[_a|_b|_ab]`。
+- PABL-FB 引导 Android 时会从原厂 ABL 透传的 `/chosen/bootargs` 中剥离 `pabl_fb.device=` 与 `pabl_fb.aliases=`，避免在 Android `/proc/cmdline` 中残留额外参数。
 - 写入或擦除尾随区前均校验前段已存在有效 PABL-FB；擦除时先清零并刷盘元数据区，再分块清零尾随区；写入时最后落盘元数据块以保证掉电安全。
 - 对带 AVB 的镜像会剥离中间零填充并紧凑保留 `AVB0` VBMeta 与重写后的 `AVBf` footer，既让 `NoAVB KeyMint` 读取真实公钥与 `VBH`，也支持 OTA 桥接服务无损还原完整原厂 `boot.img`。
 

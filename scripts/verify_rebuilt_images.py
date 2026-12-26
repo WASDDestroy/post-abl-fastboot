@@ -47,6 +47,13 @@ def parse_bootimg(path: Path) -> dict:
     assert magic == b"ANDROID!", f"{path.name}: invalid magic {magic!r}"
     kernel_size, ramdisk_size, os_version, header_size = struct.unpack_from("<IIII", raw, 8)
     header_version = struct.unpack_from("<I", raw, 40)[0]
+    cmdline = ""
+    if header_version >= 3 and len(raw) >= 44 + 1536:
+        cmdline_raw = raw[44 : 44 + 1536]
+        nul = cmdline_raw.find(b"\x00")
+        if nul >= 0:
+            cmdline_raw = cmdline_raw[:nul]
+        cmdline = cmdline_raw.decode("ascii", errors="strict")
     page_size = 4096
     kernel_off = align_up(header_size, page_size) if header_size else page_size
     if kernel_off == 0:
@@ -60,6 +67,7 @@ def parse_bootimg(path: Path) -> dict:
         "sha256": sha256_bytes(raw),
         "header_version": header_version,
         "header_size": header_size,
+        "cmdline": cmdline,
         "os_version_raw": f"0x{os_version:08x}",
         "kernel_size": kernel_size,
         "ramdisk_size": ramdisk_size,
@@ -753,6 +761,11 @@ def verify_universal_core(
         b"Post-ABL boot version stamp updated at misc+0x%x",
         b"pabl-fb-version",
         b"pabl-fb-version-code",
+        b"pabl-fb-device",
+        b"pabl_fb.device=",
+        b"Missing pabl_fb.device in boot header cmdline",
+        b"Device mismatch: %a != %a",
+        f"{cfg['soc']}/{cfg['device']}".encode("ascii") + b"\x00",
         b"PABL-FB update available:",
         b"BootUpdateHint:",
         b"PABL-FB Executing - Press Power + Vol- to force reset if the screen freezes for 30s+\x00",
@@ -1141,6 +1154,10 @@ def inspect_target_image(img_path: Path, cfg: dict) -> dict:
     assert boot["header_version"] == expected_hv, (
         f"{img_path.name}: expected v{expected_hv}, got v{boot['header_version']}"
     )
+    expected_cmdline = device_config.build_bootimg_device_cmdline(cfg)
+    assert boot["cmdline"] == expected_cmdline, (
+        f"{img_path.name}: unexpected boot header cmdline {boot['cmdline']!r}, expected {expected_cmdline!r}"
+    )
 
     bs_cfg = cfg["bootshim"]
     uefi_base = device_config.parse_int(bs_cfg["uefi_base"])
@@ -1320,6 +1337,7 @@ def inspect_target_image(img_path: Path, cfg: dict) -> dict:
         "total_size": boot["total_size"],
         "sha256": boot["sha256"],
         "header_version": boot["header_version"],
+        "cmdline": boot["cmdline"],
         "os_version_raw": boot["os_version_raw"],
         "kernel_size": boot["kernel_size"],
         "fd_sha256": sha256_bytes(fd_bytes),

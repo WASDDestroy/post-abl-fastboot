@@ -98,7 +98,7 @@
 
 | 触发场景 | 必读/参考文档 |
 | --- | --- |
-| 修改 `android_ota/`、`module_template/webroot/` 或 `pabld*.c` | [docs/android-ota-bridge.md](docs/android-ota-bridge.md)（含 WebUI i18n 1:1 硬门禁、`shQuote()`、零 `system/`、防回流检查与单测步骤） |
+| 修改 `android_ota/`、`module_template/webroot/` 或 `pabld*.c` | [docs/android_ota/android-ota-bridge.md](docs/android_ota/android-ota-bridge.md)（含 WebUI i18n 1:1 硬门禁、`shQuote()`、零 `system/`、防回流检查与单测步骤；子命令参数见 [docs/android_ota/pabld-cli.md](docs/android_ota/pabld-cli.md)） |
 | 查阅 `build.sh` `[0/6]~[8/8]` 阶段、自动生成头文件、刷入、GPT4 或 CI 细节 | [docs/build-and-flashing.md](docs/build-and-flashing.md) |
 | 修改 Fastboot UI / i18n / 开机叠加提示并需宿主机预览截图 | [docs/fastboot-ui-simulator.md](docs/fastboot-ui-simulator.md)（模拟器前端 `tools/fastboot_ui_sim/web/index.html` 不进 `$WORK_DIR` 也不打包进模块 ZIP） |
 

@@ -190,8 +190,9 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。
 - [重启方式矩阵](docs/reboot-matrix.md)：按默认启动目标（PABL-FB / Android / UEFI ESP）拆分的各模式间切换与重启速查表。
 - [NO_AVB 场景下的 Android 引导实现与限制](docs/android-no-avb-boot.md)：无 `vbmeta` 槽位下引导 Android 与密钥上下文对齐说明。
-- [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于无损尾随内核格式、可配置分区策略、多设备清单与瞬态注入的系统更新桥接方案。
-- [OTA Bridge 事件总线与插件架构规范](docs/ota-plugin-architecture.md)：`pabld` 全生命周期事件钩子、双目录插件叠加、双向消息通道、只读影子注册与下游动态修补插件开发指南。
+- [Android 层 OTA 兼容与自动迁移方案](docs/android_ota/android-ota-bridge.md)：基于无损尾随内核格式、可配置分区策略、多设备清单与瞬态注入的系统更新桥接方案。
+- [pabld 命令手册](docs/android_ota/pabld-cli.md)：守护进程控制、基线管理、GPT 迁移、VBH 计算、在线刷入与 `misc` 联动子命令参考。
+- [OTA Bridge 事件总线与插件架构规范](docs/android_ota/ota-plugin-architecture.md)：`pabld` 全生命周期事件钩子、双目录插件叠加、双向消息通道、只读影子注册与下游动态修补插件开发指南。
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。

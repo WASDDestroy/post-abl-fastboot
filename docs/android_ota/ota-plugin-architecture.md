@@ -1,6 +1,6 @@
 # OTA Bridge 事件总线与插件架构规范
 
-[返回 README](../README.md) | [Android 层 OTA 兼容与自动迁移方案](android-ota-bridge.md)
+[返回 README](../../README.md) | [Android 层 OTA 兼容与自动迁移方案](android-ota-bridge.md) | [pabld 命令手册](pabld-cli.md)
 
 本文档定义 `pabld` 的事件驱动短生命周期插件与钩子架构，说明插件目录布局、叠加覆盖规则、全生命周期事件、双向控制通道协议（`PABL_CTL_FD` 与 `pabld.sock`）、内置插件自举实现以及下游动态修补插件（如 `dtbo` 解除电池锁容）的开发方法。
 

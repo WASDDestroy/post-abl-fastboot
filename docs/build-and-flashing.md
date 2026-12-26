@@ -94,6 +94,36 @@ python scripts/verify_rebuilt_images.py --all-built
 python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-update-json
 ```
 
+### 编译期自动生成的中间源码与 `build.sh` 流水线阶段
+
+每次构建都会从仓库 `src_overlay/` 覆盖同步到 WSL2 ext4 工作区 `$WORK_DIR/mu_aloha_platforms/`：
+
+- `src_overlay/Platforms/QcomModulePkg/`：先以 `$WORK_DIR/clo_abl_edk2/QcomModulePkg/` 为 CLO 基线并恢复 `$WORK_DIR/mu_libufdt`，再用 `src_overlay/Platforms/QcomModulePkg/` 覆盖。
+- `src_overlay/Silicon/QC/Sm8750/`：`--clean` 时按设备 JSON 的 `silicon_seed_from`（如 `Silicon/QC/Sm8850/QcomPkg`）播种后再覆盖。
+- `src_overlay/patches/` 例外：已加入 `.gitignore` 并在同步时被 `--exclude=patches` 排除；`scripts/build.sh` 步骤 `[2/6]` 默认跳过导出（`EXPORT_PATCH=0`），仅在手动指定 `EXPORT_PATCH=1` 时对比 `$WORK_DIR/clo_abl_edk2/QcomModulePkg` 与 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg` 反向导出至 `src_overlay/patches/qcom_fastboot_esp_menu.patch`。
+
+以下中间源码在编译期自动生成，请勿手改（除 `PablI18nIds.h`/`PablI18nData.h` 外均直接写入 `$WORK_DIR` 且不回写 Windows `src_overlay/`，已在 `.gitignore` 中忽略）：
+
+- `scripts/no_avb_preinit.c` -> 在 WSL2 编译为 `$WORK_DIR/no_avb_preinit.elf` 与 `$WORK_DIR/NoAvbPreInitBlob.h.tmp` -> 写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h`。
+- `VERSION` + Git 提交计数/SHA -> 生成 `$WORK_DIR/FastbootVersionInfo.h.tmp` -> 写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h`（宿主机 Fastboot UI 模拟器会在 `tools/fastboot_ui_sim/build/gen_include/` 中自动生成独立副本）。
+- `config/devices/<soc>/<device>.json`（可选 `no_avb_vbh`）-> `scripts/gen_noavb_vbh_header.py` 生成 `$WORK_DIR/NoAvbStockVbh.h.tmp` -> 写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h`。
+- `src_overlay/Platforms/QcomModulePkg/Resources/fastboot_help.json` + `FastbootCmds.c` / `OemPlatformLib*.c` + 设备 `oem_profile` -> `scripts/gen_fastboot_oem_help.py` 生成 `$WORK_DIR/FastbootOemHelpGen.h.tmp`（含自动生成的 `CmdOemHelp()` 命令处理器与机型裁剪帮助表）-> 写入 `$WORK_DIR/mu_aloha_platforms/Platforms/QcomModulePkg/Library/FastbootLib/FastbootOemHelpGen.h`。
+- `src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json` -> `scripts/gen_pabl_i18n.py` 生成 `src_overlay/Platforms/QcomModulePkg/Include/Library/PablI18nIds.h` 与 `src_overlay/Platforms/QcomModulePkg/Library/PablI18nLib/PablI18nData.h` -> 随 `src_overlay/` 同步入 `$WORK_DIR/mu_aloha_platforms/`。
+
+`scripts/build.sh` 自动串联的完整阶段：
+
+1. `[0/6]` 上游提交校验
+2. `[0.5/6]` 编译 `no_avb_preinit` 临时头文件
+3. `[0.6/6]` 生成 `FastbootVersionInfo.h` 临时头文件
+4. `[0.7/6]` 生成 PABL i18n 字模/表
+5. `[0.75/6]` 生成 `NoAvbStockVbh.h` 临时头文件
+6. `[0.8/6]` 生成 `FastbootOemHelpGen.h`（自动生成 `oem help` 命令处理器）
+7. `[1/6]` 同步 `src_overlay/` 并将上述临时头文件写入 `$WORK_DIR` 工作区
+8. `[2/6]` 可选导出 `qcom_fastboot_esp_menu.patch`（默认跳过，`EXPORT_PATCH=1` 启用）
+9. `[3/6]`~`[6/6]` 子模块 / BaseTools / BootShim / Stuart 编译并打包 BootImg v4 镜像回写 `output/target/product/<soc>/<device>/<variant>/{images,intermediates}/`
+10. `[7/7]` 检测到 NDK 时自动构建 `android_ota` 模块至 `output/target/common/pabl_ota_bridge.zip`（可用 `BUILD_MODULE=0` 跳过）
+11. `[8/8]` 按设备配置生成 `update.json`
+
 ## 3. 刷入与测试
 
 > [!IMPORTANT]

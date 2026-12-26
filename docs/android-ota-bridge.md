@@ -184,3 +184,45 @@ bash android_ota/build_module.sh
   - `pabld wait-ready [--sock <path>] [--timeout-ms <ms>] [--require-hook]`：轮询 `UE_STATUS` 直至影子设备（以及可选的 `update_engine` 钩子）就绪。
   - `pabld daemon [--force-reinject] [--ue-service <svc>]`：启动守护进程；热安装时传入 `--force-reinject` 强制重新注入 `update_engine` 私有命名空间，并通过 `--ue-service` 指定已探测到的服务名（`update_engine` / `update_engine_resident` / `update_engine_lazy`）。
   - 插件、配置、通知与块设备辅助原语：`pabld plugins <list [--json]|install <zip_path>|remove <id>|enable <id>|disable <id>|config-get <id> [--json]|config-set <id> ...|web-read <id>|trigger <event>>`、`pabld notify`、`pabld report`、`pabld heartbeat`、`pabld shadow-add`、`pabld plugin-meta`、`pabld block-backup`、`pabld block-write`、`pabld block-exec-rw` 与 `pabld notify-boot-completed`，详见 [OTA Bridge 事件总线与插件架构规范](ota-plugin-architecture.md)。
+
+## WebUI 维护流程与构建门禁
+
+### 1. 文件位置与架构
+
+KernelSU OTA Bridge 模块 WebUI 位于仓库 `android_ota/module_template/webroot/`，不进入 WSL2 `$WORK_DIR`，由 `android_ota/build_module.sh` 原地打包进 `pabl_ota_bridge.zip`：
+
+- `android_ota/module_template/webroot/index.html`：极简单页控制台（零打包工具、零外部 CDN/第三方框架依赖，纯原生 HTML/CSS/JS，供 KernelSU WebView 离线加载）。
+- `android_ota/module_template/webroot/i18n.js`：前端国际化加载器（解析顺序：`?lang=` -> `localStorage` -> `navigator.languages` -> 默认 `en`）。
+- `android_ota/module_template/webroot/locales/en.js` 与 `zh-CN.js`：拆分的双语语言包（通过 `window.PablI18n.register(code, { ... })` 注册）。
+- `android_ota/module_template/webroot/logo.svg`：页面图标。
+- 配套后端 CLI：`android_ota/src/pabld.c` 及拆分功能模块 `pabld_{util,config,baseline,misc_ops,ota,daemon,status_cli,plugin_cli}.c`（联合编译为单一 `/data/adb/modules/pabl_ota_bridge/bin/pabld` 二进制；WebUI 经 `ksu.exec()` 调用其子命令，如 `webui-init --json`、`list-dir --json`、`config-get`/`config-set`、`stage-b64`、`flash-pabl`、`init-baseline`、`reboot-pabl`、`restore-init-boot`、`update-hint-*`、`status`）。
+
+### 2. 工程与安全约束
+
+- i18n 严格 1:1 对齐（构建硬门禁）：
+  - 凡是 `index.html` 中通过 `data-i18n` / `data-i18n-*`、`t("...")`、`setMsgKey("...")` 引用的键（以及 `i18n.js` 内部使用的 `page.title`），必须在 `locales/en.js` 与 `locales/zh-CN.js` 中同时定义。
+  - 严禁出现缺失键或残留未使用的死键；`en.js` 与 `zh-CN.js` 内的对象字面量必须是严格合法的 JSON（双引号、无尾逗号、无注释），`android_ota/build_module.sh` 会使用 Python `json.loads` 与正则校验全量键集合，不匹配或有冗余键会直接导致构建失败。
+- Shell 安全与零残留布局：
+  - 拼装传给 `ksu.exec()` 的任意路径或用户输入必须使用 `shQuote()` 转义。
+  - 保持免 MetaMount 零 `system/` 布局，严禁添加 `system/` 目录或恢复已废弃的 `action.sh`。
+- 性能、向后兼容与已移除特性防回流：
+  - 启动初始化优先使用单次合并命令 `pabld webui-init --json`（并在旧版守护进程不支持时优雅回退至分步调用）；新增 `pabld` 能力（如 `stage-b64 --begin-stdin`）需保留旧版回退路径。
+  - 本地文件选择统一走内置 `pabld list-dir` 单层浏览弹窗（绕过 Android FUSE，避免全盘递归搜索）与 SAF stdin 流式上传；不得重新引入已淘汰标记/逻辑（`build_module.sh` 会校验 `index.html` 中不得再次出现 `writeManualHint`、`dismissHint`、`clearHint`、`m_code`、`m_name`、`resolve-local-file`）。
+  - 在线刷入 PABL-FB 必须保留设备 `aliases` 精确匹配与 64 位 SHA-256 强制校验，未匹配或缺失有效哈希时必须阻断刷入。
+
+### 3. 修改、验证与交付步骤
+
+1. 编辑 `android_ota/module_template/webroot/` 下对应文件，并同步更新 `locales/en.js` 与 `locales/zh-CN.js`；若新增或变更 `pabld` 子命令/JSON 字段，同步修改 `android_ota/src/pabld*.c` 对应职责模块并在 `android_ota/src/test_pabld_*.c` 与 `android_ota/build_module.sh` 的内嵌 Python 回归测试中补充断言。
+2. 确认所有改动文件保持纯 LF（`\n`）换行。
+3. 在 WSL2 中运行模块构建脚本完成编译、宿主单测、WebUI i18n/防回流断言与 ZIP 校验打包：
+
+   ```bash
+   wsl -d Ubuntu-22.04 -e bash <WSL_REPO_ROOT>/android_ota/build_module.sh
+   ```
+
+   确认输出 `test_config_policy & i18n_parity & webui_init & list_dir: ALL PASSED` 与 `Created .../pabl_ota_bridge.zip ... (verified zero system/ entries)`，并已同步至 `output/target/common/pabl_ota_bridge.zip`。
+4. 如涉及面向用户的交互或功能变更，同步更新本文档（必要时更新 `README.md`），并在 Windows 侧执行 Git 本地提交。
+
+### 4. 与 Fastboot UI 模拟器前端的区分
+
+`tools/fastboot_ui_sim/web/index.html` 仅用于宿主机本地调试/预览 Fastboot 画面（由 `tools/fastboot_ui_sim/sim_server.py` 托管），既不进入 WSL2 `$WORK_DIR` 也不打包进 `pabl_ota_bridge.zip`；修改后直接运行 `python tools/fastboot_ui_sim/sim_server.py` 本地测试即可。

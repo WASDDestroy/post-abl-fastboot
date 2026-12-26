@@ -35,6 +35,47 @@
 >
 > **严禁在未保留完整原厂签名启动链分区与原厂 GPT 分区表的前提下回锁 Bootloader，否则可能造成无法逆转的启动失败或设备变砖。**
 
+## 私有数据结构与分区偏移参考
+
+以下偏移与解析规则来自 `TB522FU` 原厂 `LinuxLoader` 对齐实现，供适配其他联想机型或排查字段读取异常时参考。
+
+### `DeviceInfo` 3352 字节扩展与 `OemRegionInfo`（`+0x0CC8`）
+
+在 `DeviceInfo.h` 中，将 `DeviceInfo` 在原有 3272 字节（至 `FrsSec[32]` 结束）的基础上向后扩展至 `3352` 字节（`0x0D18`）。现有关键字段偏移保持不变（`magic` 位于 `+0x0000`，`rollback_index[32]` 位于 `+0x0898`）；非 `AUTO_VIRT_ABL` 构建下通过 `STATIC_ASSERT` 在编译期校验各偏移与尺寸。
+
+在 `FrsSec[32]` 之后（`+0x0CC8`）追加 76 字节联想私有结构 `OemRegionInfo`（尾部带 4 字节 8 字节对齐填充）：
+
+| 相对偏移 | 长度 | 字段名 | 说明 |
+| --- | --- | --- | --- |
+| `+0x00` | 8 B | `Magic1` | 固定魔数 `LENOVO_REGION_MAGIC1`（`"deadbeef"`） |
+| `+0x08` | 4 B | `Version` | 区域锁结构版本号（`UINT32`，合法范围 `< 2`，即 `< LENOVO_REGION_MAX_VER`） |
+| `+0x0C` | 16 B | `Region` | NUL 结尾的 3 字符 ASCII 区域码（如 `PRC` 或 `ROW`） |
+| `+0x1C` | 8 B | `Magic2` | 固定魔数 `LENOVO_REGION_MAGIC2`（`"beefdead"`） |
+| `+0x24` | 40 B | `Reserved` | 保留字节 |
+
+`DeviceInfo.c` 中 `ReadOemRegionString()` 的解析规则如下：
+
+- 若 `FirstReadDevInfo` 尚未完成初始化，或 `DevInfoSource != DEVICE_INFO_SOURCE_RPMB`，输出 `"unavailable"` 并返回 `EFI_NOT_READY`。
+- 若 `Magic1` 与 `Magic2` 均不匹配，检查整个 76 字节 `OemRegion`：全为 `0x00` 或 `0xFF` 判定为 `"unset"`（`EFI_NOT_FOUND`）；含非空白数据判定为 `"corrupt"`（`EFI_COMPROMISED_DATA`）。
+- 若单侧魔数无效、`Version >= 2`、遇到非可打印 ASCII 或去除尾部空白后长度不等于 3 字符，输出 `"corrupt"`（`EFI_COMPROMISED_DATA`）。
+- 校验通过则输出 3 字符区域码并返回 `EFI_SUCCESS`。
+
+### `oemowninfo` 分区常用偏移与错误码
+
+`Board.h` 与 `Board.c` 通过 `ReadLenovoOemOwnInfoField()` 从裸 GPT 分区 `oemowninfo` 只读提取联想扩展字段（支持全部 13 个原厂字段，经 `fastboot oem oemowninfo-get <field>` 查询）。引导 Android 内核时，`UpdateCmdLine.c` 按原厂 ABL 顺序写入下列参数（BootImg v4+ 下写入 bootconfig 并在开启 StockABL 透传时自动去重合并）：
+
+- `countrycode`（偏移 `+0x00E4`，`LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET`，长度 `0x0020` / 32 字节，如 `CNXX`）：映射为 `androidboot.countrycode=`，并供 Fastboot 菜单 `RPMB/oemowninfo Region -` 与 RPMB 区域锁比对。
+- `btaddr`（偏移 `+0x0105`，6 字节逆序格式化为 `xx:xx:xx:xx:xx:xx`）：映射为 `androidboot.lenovo.btaddr=`。
+- `wifiaddr`（偏移 `+0x0126`，6 字节正序格式化为 `xx:xx:xx:xx:xx:xx`）：映射为 `androidboot.lenovo.wifiaddr=`。
+- `psn` / `gsn`：映射为 `androidboot.lenovo.psn=`、`androidboot.lenovo.gsn=`，并保留原始大写 GSN 作为 `serialno` 与 USB `iSerialNumber`。
+
+`ReadLenovoOemOwnInfoField()` 返回的细分错误码：
+
+- 未找到 `oemowninfo` 分区返回 `EFI_NO_MEDIA`；块设备协议缺失或分区尺寸不足返回 `EFI_DEVICE_ERROR`；磁盘读块失败透传底层错误码。
+- 目标字段全为 `0x00` 或 `0xFF`（或裁剪空白后为空且区域内仅含 `0x00`/`0xFF`/空白符）返回 `EFI_NOT_FOUND`。
+- 首字节为 `0x00`/`0xFF` 但后续含非空白残余，或存在不可打印 ASCII（`< 0x20` 或 `> 0x7E`）返回 `EFI_COMPROMISED_DATA`。
+- 读取成功返回 `EFI_SUCCESS`。
+
 ## 构建与校验命令
 
 ```bash

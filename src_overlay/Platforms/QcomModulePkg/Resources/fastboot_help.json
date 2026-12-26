@@ -1,0 +1,344 @@
+{
+  "categories": [
+    {
+      "key": "boot",
+      "title": "Boot & Power",
+      "default_visible": true
+    },
+    {
+      "key": "flash",
+      "title": "Flash, Erase & Fetch",
+      "default_visible": true
+    },
+    {
+      "key": "vb",
+      "title": "Verified Boot & RPMB",
+      "default_visible": true
+    },
+    {
+      "key": "cfg",
+      "title": "Display, Log & Config",
+      "default_visible": true
+    },
+    {
+      "key": "diag",
+      "title": "Diagnostics & Tools",
+      "default_visible": true
+    },
+    {
+      "key": "dev",
+      "title": "Device OEM",
+      "default_visible": true
+    },
+    {
+      "key": "stock",
+      "title": "Stock Qcom OEM",
+      "default_visible": false
+    }
+  ],
+  "protocol_internal": [
+    "download:"
+  ],
+  "conditional_ignored": [
+    "oem golden-snapshot"
+  ],
+  "entries": [
+    {
+      "category": "boot",
+      "registered_cmds": ["oem boot-android"],
+      "usage": "oem boot-android",
+      "desc": "Boot trailing Android kernel from active slot"
+    },
+    {
+      "category": "boot",
+      "registered_cmds": ["oem boot-recovery"],
+      "usage": "oem boot-recovery",
+      "desc": "Boot trailing kernel into recovery mode"
+    },
+    {
+      "category": "boot",
+      "registered_cmds": ["oem set-primary-boot"],
+      "usage": "oem set-primary-boot [android|esp|pabl]",
+      "desc": "Query/set persistent default boot OS"
+    },
+    {
+      "category": "boot",
+      "registered_cmds": ["oem reboot-post-abl"],
+      "usage": "oem reboot-post-abl",
+      "desc": "Set one-shot flag and reboot into PABL-FB",
+      "declined_allowed": true
+    },
+    {
+      "category": "boot",
+      "registered_cmds": ["oem reboot-edl"],
+      "usage": "oem reboot-edl",
+      "desc": "Warm reboot into Qualcomm EDL (9008) mode",
+      "declined_allowed": true
+    },
+    {
+      "category": "boot",
+      "registered_cmds": ["oem poweroff"],
+      "usage": "oem poweroff",
+      "desc": "Power off the device immediately",
+      "declined_allowed": true
+    },
+    {
+      "category": "boot",
+      "registered_cmds": [
+        "reboot",
+        "reboot-bootloader",
+        "reboot-recovery",
+        "reboot-fastboot"
+      ],
+      "usage": "reboot [bootloader|recovery|fastboot]",
+      "desc": "Reboot to OS, stock ABL, recovery, or fastbootd",
+      "declined_allowed": true
+    },
+    {
+      "category": "boot",
+      "registered_cmds": ["continue", "boot"],
+      "usage": "continue / boot <img.bin>",
+      "desc": "Exit Fastboot to default OS or RAM-boot image"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": ["flash:"],
+      "usage": "flash pabl_fb[_a|_b|_ab] <uefi.img>",
+      "desc": "Update front PABL-FB; keep trailing kernel intact"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": [],
+      "usage": "flash kernel_boot[_a|_b|_ab] <boot.img>",
+      "desc": "Write trailing kernel (flash boot redirects here)"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": ["erase:"],
+      "usage": "erase kernel_boot[_a|_b|_ab]",
+      "desc": "Clear trailing kernel (erase boot redirects here)"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": [],
+      "usage": "flash/erase raw_boot[_a|_b|_ab] [boot.img]",
+      "desc": "Direct full physical boot write/erase (stock restore)",
+      "declined_allowed": true
+    },
+    {
+      "category": "flash",
+      "registered_cmds": [],
+      "usage": "flash <part>_ab <img_file>",
+      "desc": "Flash both _a and _b slots after pre-validation"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": [],
+      "usage": "flash partition:<LUN> <gpt.bin>",
+      "desc": "Update LUN GPT safely (needs unlock_critical)"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": [],
+      "usage": "flash partition-erase:<LUN> <gpt.bin>",
+      "desc": "Erase whole LUN then write GPT (DESTRUCTIVE)"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": ["fetch:"],
+      "usage": "fetch <part>[:off[:sz]] <out.img>",
+      "desc": "Dump physical GPT or super logical partition"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": ["set_active"],
+      "usage": "set_active <a|b>",
+      "desc": "Switch active A/B boot slot"
+    },
+    {
+      "category": "flash",
+      "registered_cmds": ["snapshot-update"],
+      "usage": "snapshot-update cancel|merge",
+      "desc": "Cancel or manage Virtual A/B snapshot update"
+    },
+    {
+      "category": "vb",
+      "registered_cmds": [
+        "flashing get_unlock_ability",
+        "flashing unlock",
+        "flashing lock",
+        "flashing unlock_critical",
+        "flashing lock_critical"
+      ],
+      "usage": "flashing unlock|lock|unlock_critical|lock_critical",
+      "desc": "Change BL/critical lock state (+get_unlock_ability)"
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem unlock-go"],
+      "usage": "stage emergencyunlockplz + oem unlock-go",
+      "desc": "Set FRP allow-unlock and launch unlock confirm UI",
+      "require_no_avb": true
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem avb2-passthrough"],
+      "usage": "oem avb2-passthrough [0|1]",
+      "desc": "Query/toggle AVB2 passthrough (screen confirm)"
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem noavb-orange"],
+      "usage": "oem noavb-orange [0|1]",
+      "desc": "Query/toggle NO_AVB real ORANGE (screen confirm)",
+      "require_no_avb": true
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem allow-rpmb-operations"],
+      "usage": "oem allow-rpmb-operations [0|1]",
+      "desc": "Volatile gate for RPMB write commands",
+      "require_no_avb": true
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem rpmb-info"],
+      "usage": "oem rpmb-info [all]",
+      "desc": "Inspect RPMB source, keys, FRS & rollback indices",
+      "require_no_avb": true
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem clearindex"],
+      "usage": "oem clearindex",
+      "desc": "Zero RPMB rollback_index[0..31] (needs RPMB gate)",
+      "require_no_avb": true
+    },
+    {
+      "category": "vb",
+      "registered_cmds": ["oem verify-oem-rot"],
+      "usage": "oem verify-oem-rot",
+      "desc": "Check VB mode, OEM RoT, VBH chain & boot key match"
+    },
+    {
+      "category": "cfg",
+      "registered_cmds": ["oem toggle-log-display"],
+      "usage": "oem toggle-log-display [0|1]",
+      "desc": "Query/toggle LinuxLoader screen log (persistent)"
+    },
+    {
+      "category": "cfg",
+      "registered_cmds": ["oem record-early-klog"],
+      "usage": "oem record-early-klog [0|1]",
+      "desc": "Query/toggle t=0 ramoops early klog (persistent)"
+    },
+    {
+      "category": "cfg",
+      "registered_cmds": ["oem set-ui-lang"],
+      "usage": "oem set-ui-lang [en|zh]",
+      "desc": "Query/set Fastboot UI language (persistent)"
+    },
+    {
+      "category": "cfg",
+      "registered_cmds": ["oem boot-wdog"],
+      "usage": "oem boot-wdog [0|1|default]",
+      "desc": "Query/set boot HW watchdog guard (persistent)"
+    },
+    {
+      "category": "diag",
+      "registered_cmds": ["oem super-partition-state"],
+      "usage": "oem super-partition-state [all]",
+      "desc": "Inspect super liblp metadata, extents & health"
+    },
+    {
+      "category": "diag",
+      "registered_cmds": ["oem migrate-gpt"],
+      "usage": "oem migrate-gpt [dry-run|apply]",
+      "desc": "Migrate legacy hole LUN4 GPT to renamed layout"
+    },
+    {
+      "category": "diag",
+      "registered_cmds": ["oem wdog-test"],
+      "usage": "oem wdog-test [status|probe|bite [ms]]",
+      "desc": "Probe or bite-test Gunyah HW watchdog SMC"
+    },
+    {
+      "category": "diag",
+      "registered_cmds": ["oem device-info"],
+      "usage": "oem device-info",
+      "desc": "Print lock state, charger screen & RPMB gate info"
+    },
+    {
+      "category": "diag",
+      "registered_cmds": ["getvar:"],
+      "usage": "getvar <var|all>",
+      "desc": "Query device, partition & PABL-FB variables",
+      "declined_allowed": true
+    },
+    {
+      "category": "diag",
+      "registered_cmds": ["oem help"],
+      "usage": "oem help [topic|keyword]",
+      "desc": "Show this help (topics: all, oem, boot, flash, ...)",
+      "declined_allowed": true
+    },
+    {
+      "category": "dev",
+      "registered_cmds": ["oem toggle-region"],
+      "usage": "oem toggle-region <PRC|ROW>",
+      "desc": "Rewrite Lenovo RPMB region lock (needs RPMB gate)",
+      "require_oem_library": "lenovo",
+      "require_oem_flag": "has_rpmb_region"
+    },
+    {
+      "category": "dev",
+      "registered_cmds": ["oem oemowninfo-get"],
+      "usage": "oem oemowninfo-get <field>",
+      "desc": "Read Lenovo oemowninfo field (sn/psn/model/...)",
+      "require_oem_library": "lenovo",
+      "require_oem_flag": "has_oemowninfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem enable-charger-screen"],
+      "usage": "oem enable-charger-screen",
+      "desc": "Enable off-mode charger screen in DeviceInfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem disable-charger-screen"],
+      "usage": "oem disable-charger-screen",
+      "desc": "Disable off-mode charger screen in DeviceInfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem off-mode-charge"],
+      "usage": "oem off-mode-charge <0|1>",
+      "desc": "Set off-mode charging mode in DeviceInfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem select-display-panel"],
+      "usage": "oem select-display-panel <name>",
+      "desc": "Select display panel override in DeviceInfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem set-hw-fence-value"],
+      "usage": "oem set-hw-fence-value <val>",
+      "desc": "Configure Qualcomm HW fence value in DeviceInfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem set-gpu-preemption"],
+      "usage": "oem set-gpu-preemption <val>",
+      "desc": "Configure GPU preemption value in DeviceInfo"
+    },
+    {
+      "category": "stock",
+      "registered_cmds": ["oem audio-framework"],
+      "usage": "oem audio-framework <val>",
+      "desc": "Configure Qualcomm audio framework setting"
+    }
+  ]
+}

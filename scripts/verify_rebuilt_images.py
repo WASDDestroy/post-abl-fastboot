@@ -27,6 +27,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import device_config  # noqa: E402
+import gen_fastboot_oem_help  # noqa: E402
 import gpt_tool  # noqa: E402
 
 UNPACKED = ROOT / "unpacked_uefi_app"
@@ -771,7 +772,21 @@ def verify_universal_core(
         "\n未同意许可条款 - 仅限恢复原厂模式\n".encode("utf-8") + b"\x00",
         b"Agree and continue (wait %us)\x00",
         "同意条款并继续 (请等待 %u 秒)".encode("utf-8") + b"\x00",
+        b"oem help\x00",
+        b"=== PABL-FB %a (%a) Help ===\x00",
+        b"=== PABL-FB %a (%a) Stock Restore ===\x00",
+        b"Terms declined: stock restore commands only.\x00",
+        b"oem help [topic|keyword]\x00",
+        b"No matching help; try 'oem help' or 'oem help all'\x00",
     ]
+    discovered_fb_cmds = gen_fastboot_oem_help.discover_registered_commands(
+        gen_fastboot_oem_help.DEFAULT_FASTBOOT_CMDS_PATH,
+        gen_fastboot_oem_help.DEFAULT_OEM_DIR_PATH,
+    )
+    gen_fastboot_oem_help.load_and_validate_spec(
+        gen_fastboot_oem_help.DEFAULT_SPEC_PATH,
+        discovered_fb_cmds,
+    )
     supports_no_avb = bool(cfg["oem_profile"].get("supports_no_avb", True))
     for leaked_boot_prop in (
         b"androidboot.pabl_fb.ver_code=",
@@ -799,6 +814,7 @@ def verify_universal_core(
             b"rollback-index:\x00",
             b"RPMB operations disabled, enable allow-rpmb-operations first\x00",
             b"Cleared rollback indices: 0..31\x00",
+            b"  Zero RPMB rollback_index[0..31] (needs RPMB gate)\x00",
             b"NoAVB KeyMint: PkSha256=%a\n\x00",
             b"NoAVB KeyMint: RotSha256=%a\n\x00",
             b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
@@ -838,6 +854,7 @@ def verify_universal_core(
             b"[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n",
             b"Cleared rollback indices: 0..31\x00",
             b"rollback-index:\x00",
+            b"  Zero RPMB rollback_index[0..31] (needs RPMB gate)\x00",
         ):
             assert rpmb_dead not in ll_pe, (
                 f"{img_path.name}: non-NO_AVB LinuxLoader unexpectedly compiled RPMB string {rpmb_dead!r}"
@@ -977,6 +994,7 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"modelname\x00",
             b"oemowninfo-region\x00",
             b"oem oemowninfo-get\x00",
+            b"oem oemowninfo-get <field>\x00",
             b"No arg input,please check\x00",
             b"channelid\x00",
             b" androidboot.lenovo.psn=\x00",
@@ -1001,6 +1019,7 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"build.display.id\x00",
             b"oemowninfo-region\x00",
             b"oem oemowninfo-get\x00",
+            b"oem oemowninfo-get <field>\x00",
             b"androidboot.lenovo.gsn=",
         ]:
             assert leak not in ll_pe, (
@@ -1013,6 +1032,7 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"beefdead",
             b"rpmb-region\x00",
             b"oem toggle-region\x00",
+            b"oem toggle-region <PRC|ROW>\x00",
             b"RPMB region set to %a\x00",
             b"rpmb_region: %a (ver=%u)\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
@@ -1042,6 +1062,7 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"deadbeef",
             b"beefdead",
             b"oem toggle-region\x00",
+            b"oem toggle-region <PRC|ROW>\x00",
         ]:
             assert leak not in ll_pe, (
                 f"{img_path.name}: LinuxLoader unexpectedly leaked RPMB region symbol {leak!r}"

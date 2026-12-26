@@ -2,7 +2,27 @@
 
 [返回 README](../README.md)
 
-本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、AOSP `unlock_critical` 关键分区门控、RPMB 易失性门控开关以及其他扩展 Fastboot 命令。
+本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、AOSP `unlock_critical` 关键分区门控、RPMB 易失性门控开关、编译期自动生成的 `oem help` 联机帮助以及其他扩展 Fastboot 命令。
+
+## `fastboot oem help [topic|keyword]`（编译期自动生成的联机命令帮助）
+
+`oem help` 的帮助表与命令处理器 `CmdOemHelp()` 在编译期由 `scripts/gen_fastboot_oem_help.py` 根据 `src_overlay/Platforms/QcomModulePkg/Resources/fastboot_help.json`、目标机型 `oem_profile` 以及 `FastbootCmds.c` / `OemPlatformLib*.c` 中实际注册的命令自动生成（写入工作区 `FastbootOemHelpGen.h`），向 Fastboot 上位机逐行发送不超过 60 字节的纯 ASCII `INFO` 消息汇报用法与一句话简述，避免旧版 64 字节 USB Fastboot 协议截断并省去翻阅手册。
+
+用法示例：
+
+```powershell
+fastboot oem help          # 按分类列出当前机型支持的全部常用 PABL-FB 命令与用法
+fastboot oem help all      # 包含原厂高通 OEM 命令在内的全量列表
+fastboot oem help oem      # 仅列出全部 oem 子命令
+fastboot oem help flash    # 按分类过滤（支持 boot / flash / vb / cfg / diag / dev / stock）
+fastboot oem help wdog     # 按关键字不区分大小写模糊检索（如 wdog、gpt、pabl_fb、region）
+```
+
+行为与编译期约束：
+
+- 机型裁剪：构建脚本会按目标机型能力自动过滤命令表（例如非 `NO_AVB` 机型自动排除 RPMB / `NO_AVB` 专属命令，非联想机型自动排除 `oem toggle-region` 与 `oem oemowninfo-get`），不会汇报当前固件不支持的命令。
+- 源码覆盖门禁：编译期脚本自动解析 `FastbootCmds.c` 与 `OemPlatformLib*.c` 全部注册项并与 `fastboot_help.json` 做 1:1 校验，若新增或删除命令却未同步更新目录，或者任意输出行超过 60 字节 ASCII，构建会直接报错中止。
+- 拒绝许可条款受限模式：未同意许可条款进入仅恢复原厂模式时，`oem help` 仍可只读执行，自动切换为仅展示允许的恢复原厂目标（`PcdPablDeclinedRestoreTargets`）及电源/重启/查询命令。
 
 ## 兼容解锁入口：`stage emergencyunlockplz` + `oem unlock-go`
 
@@ -290,6 +310,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem set-primary-boot <android\|esp\|pabl>` | 持久化切换 `misc + 0x1000` 默认启动目标（亦接受 `fastboot` 别名，不带参数查询当前目标），立即刷新 `getvar primary-boot-os` 与屏幕 `Primary Boot OS -` 状态行 |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot > EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem poweroff` | 调用 `ShutdownDevice()` 立即关闭设备电源（正常模式与拒绝条款后的恢复原厂模式均可用） |
+| `fastboot oem help [topic\|keyword]` | 编译期自动生成的联机命令帮助，通过 <= 60 字节 `INFO` 消息回报当前机型支持的命令用法与一句话简述；支持按分类（`boot`/`flash`/`vb`/`cfg`/`diag`/`dev`/`stock`/`oem`/`all`）或关键字过滤，正常模式与拒绝条款受限模式均可用 |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot oem migrate-gpt [dry-run\|apply]` | 将旧版 NO_AVB 删分区打洞 LUN4 GPT 无损原地迁移为零空洞更名布局（`xbmeta_a` 及可选 `qvmfw_a`/`qvmfw_b`）：基于纯 GPT A/B 拓扑对称性定位空洞（无需 AVB Footer 或原厂签名，兼容第三方 ROM 与全零空洞），按 `StartingLBA` 排序消除中段全零项并经两阶段安全写盘；`dry-run` 仅预演不写盘，`apply`（默认）落盘并立即重枚举分区表与刷新界面 |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态、标准 AOSP `libavb` 整链 VBH 来源/摘要/切片数与尾随内核公钥匹配状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
@@ -387,7 +408,7 @@ PABL-FB 在 `misc + 0x1000`（`POST_ABL_MISC_CFG.LicenseTermsAccepted`）记录�
 
 受限模式下的 USB Fastboot 命令放行与安全门控边界：
 
-- 基础协议与电源控制放行：允许只读 `getvar:*`（保障主机侧 `fastboot` 客户端正常查询 `max-download-size`、`has-slot`、`current-slot`、`partition-type`、`is-logical` 等）、`download:<size>`，以及 `reboot`、`reboot-bootloader`、`reboot-recovery`、`oem reboot-post-abl`、`oem reboot-edl` 与 `oem poweroff`。
+- 基础协议与电源控制放行：允许只读 `getvar:*`（保障主机侧 `fastboot` 客户端正常查询 `max-download-size`、`has-slot`、`current-slot`、`partition-type`、`is-logical` 等）、`download:<size>`，以及 `reboot`、`reboot-bootloader`、`reboot-recovery`、`oem reboot-post-abl`、`oem reboot-edl`、`oem poweroff` 与 `oem help [keyword]`。
 - 原厂恢复白名单：默认允许 `flash:` 写入 `PcdPablDeclinedRestoreTargets`（默认 `raw_boot,abl,xbl,partition:4`，可按机型在 `PcdsFixedAtBuild.dsc.inc` 中扩展）及其槽位变体（非 `partition:*` 目标自动允许 `<name>`、`<name>_a`、`<name>_b`、`<name>_ab`；`partition:4` 仅精确匹配，禁止 `partition-erase:4`），且拒绝 `META_HEADER_MAGIC` 复合包以防绕过白名单。
 - 关键分区与单端 GPT 免门控放行：在拒绝条款受限模式下，对上述白名单目标自动豁免 `flashing unlock_critical` 关键分区保护与单端主/备 GPT 合成门控（并输出 `INFO Stock restore mode: unlock_critical bypassed`），确保锁定设备也能直接执行 `fastboot flash partition:4 <gpt4.bin>`、`fastboot flash abl <abl.img>`、`fastboot flash xbl <xbl.img>` 与 `fastboot flash raw_boot <boot.img>`；其余一切命令（`erase:`、`boot`、`continue`、`set_active`、`fetch:`、`flashing *`、`snapshot-update`、非白名单 `flash:` 及其他 `oem *`）均返回 `FAIL Terms declined: ...`。
 - 恢复顺序要求：在 GREEN + LOCKED 设备上，界面会醒目提示先刷入原厂 `partition:4`（以及如曾改动过的原厂 `abl` / `xbl`），最后再刷入 `raw_boot` 后重启；**切勿在尚未恢复 `partition:4`（`vbmeta_a`）的情况下先刷入原厂 `raw_boot` 并重启，否则失去 PABL-FB 后可能因缺失 `vbmeta_a` 而无法启动**。

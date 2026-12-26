@@ -278,6 +278,15 @@ VBH_HDR_TMP="${WORK_DIR}/NoAvbStockVbh.h.tmp"
 python3 "${REPO_WIN}/scripts/gen_noavb_vbh_header.py" \
     --device "${DEVICE_SPEC}" --out "${VBH_HDR_TMP}"
 
+echo "[0.8/6] Generating build-time Fastboot 'oem help' command handler..."
+HELP_HDR_TMP="${WORK_DIR}/FastbootOemHelpGen.h.tmp"
+python3 "${REPO_WIN}/scripts/gen_fastboot_oem_help.py" \
+    --device "${DEVICE_SPEC}" \
+    --spec "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Resources/fastboot_help.json" \
+    --fastboot-cmds "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c" \
+    --oem-dir "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/OemPlatformLib" \
+    --out "${HELP_HDR_TMP}"
+
 if [ "${NEED_CLEAN}" -eq 1 ]; then
     echo "[1/6] Clean sync: Silicon/QC/${CFG_SILICON}, ${CFG_PACKAGE}, QcomModulePkg (${CLO_ABL_TAG}), Build/${CFG_PACKAGE}, and src_overlay..."
     if [ "${CFG_SILICON_SEED_FROM}" = "git_checkout" ]; then
@@ -297,6 +306,7 @@ if [ "${NEED_CLEAN}" -eq 1 ]; then
             --exclude='Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h' \
             --exclude='Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h' \
             --exclude='Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h' \
+            --exclude='Platforms/QcomModulePkg/Library/FastbootLib/FastbootOemHelpGen.h' \
             "${REPO_WIN}/src_overlay/." .
     else
         cp -a "${REPO_WIN}/src_overlay/." .
@@ -313,6 +323,7 @@ else
             --exclude='Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h' \
             --exclude='Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h' \
             --exclude='Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h' \
+            --exclude='Platforms/QcomModulePkg/Library/FastbootLib/FastbootOemHelpGen.h' \
             "${REPO_WIN}/src_overlay/." .
     else
         cp -au "${REPO_WIN}/src_overlay/." .
@@ -345,6 +356,14 @@ else
     echo "      NoAvbStockVbh.h unchanged in workspace."
 fi
 
+HELP_HDR_DST="${MU_DIR}/Platforms/QcomModulePkg/Library/FastbootLib/FastbootOemHelpGen.h"
+if [ ! -f "${HELP_HDR_DST}" ] || ! cmp -s "${HELP_HDR_TMP}" "${HELP_HDR_DST}"; then
+    cp -f "${HELP_HDR_TMP}" "${HELP_HDR_DST}"
+    echo "      Updated FastbootOemHelpGen.h in workspace."
+else
+    echo "      FastbootOemHelpGen.h unchanged in workspace."
+fi
+
 if [ "${EXPORT_PATCH}" -eq 1 ]; then
     echo "[2/6] Exporting QcomModulePkg patch (delta vs CLO ${CLO_ABL_TAG})..."
     mkdir -p "${REPO_WIN}/src_overlay/patches"
@@ -353,7 +372,7 @@ if [ "${EXPORT_PATCH}" -eq 1 ]; then
     if [ -d "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg" ]; then
         while IFS= read -r rel; do
             case "${rel}" in
-                Library/BootLib/FastbootVersionInfo.h|Library/BootLib/NoAvbPreInitBlob.h|Library/avb/NoAvbStockVbh.h)
+                Library/BootLib/FastbootVersionInfo.h|Library/BootLib/NoAvbPreInitBlob.h|Library/avb/NoAvbStockVbh.h|Library/FastbootLib/FastbootOemHelpGen.h)
                     continue
                     ;;
             esac

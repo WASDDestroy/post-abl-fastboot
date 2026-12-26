@@ -18,6 +18,7 @@
 /src_overlay/Platforms/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
 /src_overlay/Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h
 /src_overlay/Platforms/QcomModulePkg/Library/avb/NoAvbStockVbh.h
+/src_overlay/Platforms/QcomModulePkg/Library/FastbootLib/FastbootOemHelpGen.h
 
 # Python / build temporary artifacts
 __pycache__/

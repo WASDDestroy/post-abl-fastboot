@@ -401,7 +401,9 @@ IsCmdAllowedWhenTermsDeclined (IN  CONST CHAR8  *CmdLine,
       (AsciiStrCmp (CmdLine, "reboot-recovery") == 0) ||
       (AsciiStrCmp (CmdLine, "oem reboot-post-abl") == 0) ||
       (AsciiStrCmp (CmdLine, "oem reboot-edl") == 0) ||
-      (AsciiStrCmp (CmdLine, "oem poweroff") == 0)) {
+      (AsciiStrCmp (CmdLine, "oem poweroff") == 0) ||
+      (AsciiStrCmp (CmdLine, "oem help") == 0) ||
+      (AsciiStrnCmp (CmdLine, "oem help ", 9) == 0)) {
     return TRUE;
   }
 
@@ -7023,6 +7025,9 @@ CmdOemUnlockGo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 }
 #endif
 
+/* Build-time auto-generated `oem help` command handler and help table */
+#include "FastbootOemHelpGen.h"
+
 /* Registers all Stock commands, Publishes all stock variables
  * and partitiion sizes. base and size are the respective parameters
  * to the Fastboot Buffer used to store the downloaded image for flashing
@@ -7110,6 +7115,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem avb2-passthrough", CmdOemAvb2Passthrough},
       {"oem noavb-orange", CmdOemNoAvbOrange},
       {"oem migrate-gpt", CmdOemMigrateGpt},
+      {"oem help", CmdOemHelp},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif

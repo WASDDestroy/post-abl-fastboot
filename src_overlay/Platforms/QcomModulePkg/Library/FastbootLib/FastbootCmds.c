@@ -92,6 +92,7 @@ found at
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MenuKeysDetection.h>
 #include <Library/PablHwWdog.h>
+#include <Library/YupeiVoltage.h>
 #include <Library/PablI18n.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PcdLib.h>
@@ -178,6 +179,28 @@ STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
 STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatterySocOk[MAX_RSP_SIZE];
+#ifdef YUPEI_VADC
+STATIC CHAR8 StrVoltageSource[24];
+STATIC CHAR8 StrBootVoltage[24];
+
+STATIC BOOLEAN
+QueryDisplayPower (OUT UINT32 *Voltage)
+{
+  CONST CHAR8 *Source;
+  UINT32 Mv;
+  BOOLEAN Ok = YupeiQueryPower (&Mv, &Source);
+  if (Mv == 0) {
+    Mv = YupeiReadAdcMv ();
+    Source = "vadc";
+  }
+  if (Mv == 0) {
+    Mv = YupeiDisplayMv (FALSE, &Source);
+  }
+  AsciiStrCpyS (StrVoltageSource, sizeof (StrVoltageSource), Source);
+  *Voltage = Mv;
+  return Ok;
+}
+#endif
 STATIC CHAR8 ChargeScreenEnable[MAX_RSP_SIZE];
 STATIC CHAR8 OffModeCharge[MAX_RSP_SIZE];
 STATIC CHAR8 StrSocVersion[MAX_RSP_SIZE];
@@ -4150,7 +4173,11 @@ STATIC VOID UpdateGetVarVariable (VOID)
   BOOLEAN BatterySocOk = FALSE;
   UINT32 BatteryVoltage = 0;
 
+#ifdef YUPEI_VADC
+  BatterySocOk = QueryDisplayPower (&BatteryVoltage);
+#else
   BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
+#endif
   AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                BatteryVoltage);
   AsciiSPrint (StrBatterySocOk, sizeof (StrBatterySocOk), "%a",
@@ -7014,7 +7041,8 @@ AcceptCmd (IN UINT64 Size, IN CHAR8 *Data)
   EFI_STATUS Status = EFI_SUCCESS;
   FASTBOOT_CMD *cmd;
   UINT32 BatteryVoltage = 0;
-  STATIC BOOLEAN IsFirstEraseFlash;
+  // On strict profiles also check the first operation without a preceding query.
+  STATIC BOOLEAN IsFirstEraseFlash = (FixedPcdGet32 (PcdPablBatteryFallbackMv) != 0U);
   CHAR8 FlashResultStr[MAX_RSP_SIZE] = "\0";
 
   if (!Data) {
@@ -7081,7 +7109,9 @@ AcceptCmd (IN UINT64 Size, IN CHAR8 *Data)
         if (!TargetBatterySocOk (&BatteryVoltage)) {
           DEBUG ((EFI_D_VERBOSE, "fastboot: battery voltage: %d\n",
                   BatteryVoltage));
-          FastbootFail ("Warning: battery's capacity is very low\n");
+          FastbootFail (FixedPcdGet32 (PcdPablBatteryFallbackMv) != 0U ?
+                        "Battery check failed or reading unavailable" :
+                        "Warning: battery's capacity is very low\n");
           return;
         }
         IsFirstEraseFlash = FALSE;
@@ -7752,7 +7782,20 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("pabl-fb-version", PABL_FB_VERSION_NAME);
   FastbootPublishVar ("pabl-fb-version-code", PABL_FB_VERSION_CODE_STR);
   FastbootPublishVar ("pabl-fb-device", PABL_FB_DEVICE_SPEC);
+#ifdef YUPEI_VADC
+  BatterySocOk = QueryDisplayPower (&BatteryVoltage);
+  FastbootPublishVar ("battery-voltage-source", StrVoltageSource);
+  FastbootPublishVar ("battery-vadc", YupeiAdcReport ());
+  FastbootPublishVar ("battery-charger-init", YupeiChargeReport ());
+  if (YupeiBootMv () != 0U) {
+    AsciiSPrint (StrBootVoltage, sizeof (StrBootVoltage), "%u", YupeiBootMv ());
+  } else {
+    AsciiStrCpyS (StrBootVoltage, sizeof (StrBootVoltage), "unavailable");
+  }
+  FastbootPublishVar ("battery-voltage-boot", StrBootVoltage);
+#else
   BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
+#endif
   AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                BatteryVoltage);
   FastbootPublishVar ("battery-voltage", StrBatteryVoltage);

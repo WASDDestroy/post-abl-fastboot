@@ -90,6 +90,7 @@
 #include <Library/MenuKeysDetection.h>
 #include <Library/OemPlatformLib.h>
 #include <Library/PablHwWdog.h>
+#include <Library/YupeiVoltage.h>
 #include <Library/TrailingBoot.h>
 #include <Library/UefiLib.h>
 #include <Library/UnlockMenu.h>
@@ -542,6 +543,14 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   T0 = GetTimerCountms ();
 
   ConnectAllBlockDevices ();
+#ifdef YUPEI_VADC
+  {
+    CONST CHAR8 *VoltageSource;
+    YupeiCaptureBootVoltage ();
+    YupeiPowerSnapshot ();
+    YupeiDisplayMv (TRUE, &VoltageSource);
+  }
+#endif
   TC = GetTimerCountms ();
 
   ConsumePostAblOneShotAndInitCfg (&OneShotAction);

@@ -350,6 +350,10 @@
     "en": "Battery Voltage - %u mV",
     "zh": "电池电压 - %u mV"
   },
+  "STR_BATT_BOOT_MV_FMT": {
+    "en": "Battery at boot - %u mV (XBL)",
+    "zh": "启动时电池电压 - %u mV (XBL)"
+  },
   "STR_LATE_NIGHT_TIP_FMT": {
     "en": "Late-night Tip (%02u:%02u) - Avoid flashing between 00:00 and 06:00!",
     "zh": "深夜提示 (%02u:%02u) - 00:00 至 06:00 期间请谨慎刷机！"

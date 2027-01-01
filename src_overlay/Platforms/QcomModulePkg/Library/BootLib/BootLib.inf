@@ -25,6 +25,10 @@
 	UpdateDeviceTree.c
 	LinuxLoaderLib.c
 	UpdateCmdLine.c
+	YupeiVoltage.c
+	YupeiBootVoltage.c
+	YupeiAdc.c
+	PablBatteryCheck.h
 	KeyPad.c
 	Recovery.c
 	BootStats.c
@@ -169,6 +173,7 @@
 	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
+	gQcomTokenSpaceGuid.PcdPablBatteryFallbackMv
 	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
 	gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions
 	gQcomTokenSpaceGuid.PcdPablDeclinedRestoreTargets

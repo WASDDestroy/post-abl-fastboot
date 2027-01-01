@@ -142,6 +142,7 @@
   gQcomTokenSpaceGuid.EnableMultiThreadFlash
   gQcomTokenSpaceGuid.EnableDisplayMenu
   gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
+  gQcomTokenSpaceGuid.PcdPablBatteryFallbackMv
   gQcomTokenSpaceGuid.PcdPablNoAvbSupported
   gQcomTokenSpaceGuid.PcdPablDeclinedRestoreTargets
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct

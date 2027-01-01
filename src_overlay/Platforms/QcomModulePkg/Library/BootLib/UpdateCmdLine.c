@@ -72,7 +72,7 @@
 #include <Library/ShutdownServices.h>
 #include <LinuxLoaderLib.h>
 #include <Protocol/EFICardInfo.h>
-#include <Protocol/EFIChargerEx.h>
+#include "PablBatteryCheck.h"
 #include <Protocol/EFIChipInfoTypes.h>
 #include <Protocol/EFIPmicPon.h>
 #include <Protocol/Print2.h>
@@ -350,7 +350,15 @@ TargetBatterySocOk (UINT32 *BatteryVoltage)
   BOOLEAN BatteryPresent = FALSE;
   BOOLEAN ChargerPresent = FALSE;
 
+  if (BatteryVoltage == NULL) {
+    return FALSE;
+  }
   *BatteryVoltage = 0;
+  if (FixedPcdGet32 (PcdPablBatteryFallbackMv) != 0U) {
+    PABL_BATTERY_RESULT Result = PablCheckBattery (&FlashInfo);
+    *BatteryVoltage = FlashInfo.BattCurrVoltage;
+    return Result == PablBatteryOk;
+  }
   Status = gBS->LocateProtocol (&gChargerExProtocolGuid, NULL,
                                 (VOID **)&ChgDetectProtocol);
   if (Status == EFI_NOT_FOUND) {

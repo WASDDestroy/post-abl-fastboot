@@ -8,6 +8,7 @@ UINT32 SimGetPcd32_PcdPablTopSafeAreaPx (VOID);
 #define SIM_PCD_PcdMipiFrameBufferWidth     4096U
 #define SIM_PCD_PcdMipiFrameBufferHeight    4096U
 #define SIM_PCD_PcdMipiFrameBufferPixelBpp  32U
+#define SIM_PCD_PcdPablBatteryFallbackMv    0U
 #define SIM_PCD_PcdPablDefaultUiProfile     2U
 #define SIM_PCD_PcdPablUiProfileMask        0x00000003U
 #define SIM_PCD_PcdPablTopSafeAreaPx        SimGetPcd32_PcdPablTopSafeAreaPx()

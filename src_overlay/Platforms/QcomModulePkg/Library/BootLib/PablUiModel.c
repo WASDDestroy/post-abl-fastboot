@@ -35,7 +35,8 @@
 #include <Library/TrailingBoot.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
-#include <Protocol/EFIChargerEx.h>
+#include "PablBatteryCheck.h"
+#include <Library/YupeiVoltage.h>
 #include <Protocol/EFIVerifiedBoot.h>
 #include <Uefi.h>
 
@@ -59,6 +60,63 @@ PablUiFormatBatteryInfo (
   }
   AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_BATT_UNAVAIL));
   *FgColor = BGR_YELLOW;
+
+  if (FixedPcdGet32 (PcdPablBatteryFallbackMv) != 0U) {
+    PABL_BATTERY_RESULT Result = PablCheckBattery (&FlashInfo);
+#ifdef YUPEI_VADC
+    if (Result == PablBatteryUnknown || Result == PablBatteryUnverified) {
+      CONST CHAR8 *Source = "vadc";
+      BattVoltage = YupeiReadAdcMv ();
+      if (BattVoltage == 0U) {
+        BattVoltage = YupeiDisplayMv (FALSE, &Source);
+      }
+      if (BattVoltage != 0) {
+        AsciiSPrint (Msg, MsgSize, PablStr (STR_BATT_MV_FMT), BattVoltage);
+        AsciiStrCatS (Msg, MsgSize, "  ");
+        AsciiStrCatS (Msg, MsgSize, Source);
+        return;
+      }
+    }
+#endif
+    if (Result == PablBatteryUnknown) {
+      // A voltage-only sample is for display, never a decision to allow flashing.
+      BOOLEAN Present = FALSE;
+      Status = gBS->LocateProtocol (&gChargerExProtocolGuid, NULL,
+                                    (VOID **)&ChgDetectProtocol);
+      if (Status == EFI_SUCCESS && ChgDetectProtocol != NULL &&
+          ChgDetectProtocol->Revision >= CHARGER_EX_REVISION &&
+          ChgDetectProtocol->GetBatteryPresence != NULL &&
+          ChgDetectProtocol->GetBatteryVoltage != NULL &&
+          ChgDetectProtocol->GetBatteryPresence (&Present) == EFI_SUCCESS &&
+          Present == TRUE &&
+          ChgDetectProtocol->GetBatteryVoltage (&BattVoltage) == EFI_SUCCESS &&
+          PablBatteryMvInRange (BattVoltage) &&
+          BattVoltage != FixedPcdGet32 (PcdPablBatteryFallbackMv)) {
+        AsciiSPrint (Msg, MsgSize, PablStr (STR_BATT_MV_FMT), BattVoltage);
+        return;
+      }
+    }
+    if (Result == PablBatteryUnknown || Result == PablBatteryUnverified) {
+#ifdef YUPEI_VADC
+      BattVoltage = YupeiBootMv ();
+      if (BattVoltage != 0U) {
+        AsciiSPrint (Msg, MsgSize, PablStr (STR_BATT_BOOT_MV_FMT), BattVoltage);
+      }
+#endif
+      return;
+    }
+    AsciiSPrint (
+        Msg, MsgSize, PablStr (STR_BATT_FLASH_FMT),
+        FlashInfo.BattCurrVoltage, FlashInfo.BattRequiredVoltage,
+        Result == PablBatteryOk ? PablStr (STR_BATT_OK) :
+        Result == PablBatteryLow ? PablStr (STR_BATT_LOW_WARN) :
+                                   PablStr (STR_OEM_VAL_UNAVAIL));
+    *FgColor = Result == PablBatteryOk ? BGR_GREEN : BGR_RED;
+    if (OutIsLowWarn != NULL) {
+      *OutIsLowWarn = (Result == PablBatteryLow);
+    }
+    return;
+  }
 
   Status = gBS->LocateProtocol (&gChargerExProtocolGuid, NULL,
                                 (VOID **)&ChgDetectProtocol);

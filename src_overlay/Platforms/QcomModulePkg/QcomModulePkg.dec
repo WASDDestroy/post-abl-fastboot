@@ -206,3 +206,5 @@
   gQcomTokenSpaceGuid.PcdPablDefaultUiProfile|2|UINT8|0x00015018
   gQcomTokenSpaceGuid.PcdPablUiProfileMask|0x00000003|UINT32|0x00015019
   gQcomTokenSpaceGuid.PcdPablTopSafeAreaPx|0|UINT32|0x0001501A
+  # Nonzero opts into strict single-cell battery checks with this ambiguous factory value.
+  gQcomTokenSpaceGuid.PcdPablBatteryFallbackMv|0|UINT32|0x0001501B

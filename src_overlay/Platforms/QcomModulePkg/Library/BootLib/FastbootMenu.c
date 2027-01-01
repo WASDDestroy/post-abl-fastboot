@@ -25,7 +25,11 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Uefi.h>
 
+#ifdef YUPEI_VADC
+#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 5000ULL
+#else
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
+#endif
 
 STATIC OPTION_MENU_INFO gMenuInfo;
 

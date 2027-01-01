@@ -655,8 +655,13 @@ def apply_strict_configured_patches(
     patch_specs: list[list[str]],
     expected_patched_sha256: str | None,
     baseline_version: str,
+    expected_source_sha256: str | None = None,
 ) -> tuple[bytes, list[dict]]:
     """Apply binary patches strictly at configured offsets and enforce locked baseline SHA-256."""
+    if expected_source_sha256 is not None and sha256_bytes(pe_bytes) != expected_source_sha256.lower():
+        raise BaselineMismatchError(
+            f"{drv_name}.efi: source SHA-256 mismatch before patching, requires {baseline_version}"
+        )
     if not patch_specs:
         if expected_patched_sha256:
             actual_sha = sha256_bytes(pe_bytes)
@@ -1173,6 +1178,7 @@ def extract_device_bundle(
     target_dtb_model = ext_cfg.get("android_dtb_model")
     expected_dtb_sha256 = ext_cfg.get("android_dtb_sha256")
     expected_raw_count = ext_cfg.get("expected_raw_files_count")
+    source_sha_map = ext_cfg.get("source_dxe_sha256") or {}
     patched_sha_map: dict[str, str] = dict(ext_cfg.get("patched_dxe_sha256") or {})
     patch_table: dict[str, list[list[str]]] = dict(vcfg.get("dxe_binary_patches") or {})
     required_raw_files = list(vcfg.get("required_raw_files") or [])
@@ -1185,6 +1191,11 @@ def extract_device_bundle(
         )
 
     active_drv_dirs = {drv_dir for drv_dir, _, _ in manifest["dxe_specs"]}
+    if "source_dxe_sha256" in ext_cfg:
+        if (not isinstance(source_sha_map, dict) or set(source_sha_map) != set(patch_table)
+                or any(not isinstance(v, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", v)
+                       for v in source_sha_map.values())):
+            raise ValueError("source_dxe_sha256 must give a SHA-256 for each patched driver")
     unknown_patch_keys = sorted((set(patch_table) | set(patched_sha_map)) - active_drv_dirs)
     if unknown_patch_keys:
         raise ValueError(
@@ -1324,6 +1335,7 @@ def extract_device_bundle(
             drv_name=drv_dir,
             pe_bytes=pe,
             patch_specs=patch_table.get(drv_dir, []),
+            expected_source_sha256=source_sha_map.get(drv_dir),
             expected_patched_sha256=patched_sha_map.get(drv_dir),
             baseline_version=baseline_version,
         )
@@ -1419,7 +1431,7 @@ def extract_device_bundle(
 
 def list_extractable_devices() -> list[str]:
     out: list[str] = []
-    for spec in device_config.list_device_specs():
+    for spec in device_config.list_device_specs(include_analysis=True, include_experimental=True):
         cfg = device_config.load_device_spec(spec)
         if cfg.get("firmware_extract"):
             out.append(spec)

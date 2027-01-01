@@ -13,6 +13,7 @@ DRY_RUN=0
 QUIET=0
 ERROR_POLICY="fail-fast"
 LIST_TARGETS=0
+EXPERIMENTAL_YUPEI=0
 LOCK_STATUS_ONLY=0
 LOCK_NO_WAIT=0
 LOCK_TIMEOUT="${PABL_BUILD_LOCK_TIMEOUT:-}"
@@ -41,6 +42,8 @@ Rules:
 
 Options:
   --target <list>        Comma-separated target list (required to build)
+  --experimental-yupei   Local clean NOSB build only; requires --target sm8735/xiaomi-yupei
+                         and --clean
   --clean                Clean build for device targets (default, CLEAN_BUILD=1)
   --incremental          Incremental build for device targets (CLEAN_BUILD=0; ota_module is always CLEAN)
   --dry-run              Expand targets and print execution plan table without building or locking
@@ -216,6 +219,10 @@ while [ "$#" -gt 0 ]; do
             LIST_TARGETS=1
             shift
             ;;
+        --experimental-yupei)
+            EXPERIMENTAL_YUPEI=1
+            shift
+            ;;
         --lock-status)
             LOCK_STATUS_ONLY=1
             shift
@@ -313,12 +320,18 @@ if [ "${LOCK_STATUS_ONLY}" -eq 1 ]; then
 fi
 
 AVAILABLE_DEVICES=()
+LIST_ARGS=()
+# The experimental Pad 8 profile is local-only and hidden from default target
+# listings and from all/all_devices expansion.
+if [ "${EXPERIMENTAL_YUPEI}" -eq 1 ]; then
+    LIST_ARGS=(--include-experimental)
+fi
 while IFS= read -r dev; do
     dev="$(trim_ws "${dev}")"
     if [ -n "${dev}" ]; then
         AVAILABLE_DEVICES+=("${dev}")
     fi
-done < <(python3 "${SCRIPT_DIR}/device_config.py" --list)
+done < <(python3 "${SCRIPT_DIR}/device_config.py" --list "${LIST_ARGS[@]}")
 
 if [ "${LIST_TARGETS}" -eq 1 ]; then
     if [ "${#AVAILABLE_DEVICES[@]}" -gt 0 ]; then
@@ -369,6 +382,19 @@ if [ "${NON_EMPTY_TARGET_ARG_SEEN}" -eq 0 ] || [ "${#PARSED_TOKENS[@]}" -eq 0 ];
 fi
 
 declare -A DEVICE_MAP=()
+if [ "${EXPERIMENTAL_YUPEI}" -eq 1 ]; then
+    if [ "${#PARSED_TOKENS[@]}" -ne 1 ] || [ "${PARSED_TOKENS[0]}" != "sm8735/xiaomi-yupei" ]; then
+        echo "ERROR: --experimental-yupei requires only sm8735/xiaomi-yupei." >&2
+        exit 2
+    fi
+    if [ "${CLEAN_BUILD}" != 1 ]; then
+        echo "ERROR: yupei requires --clean." >&2
+        exit 2
+    fi
+    echo "WARNING: Xiaomi Pad 8 NOSB PABL-FB build (nosb_debug)." >&2
+    DEVICE_MAP["sm8735/xiaomi-yupei"]=1
+    export PABL_EXPERIMENTAL_YUPEI=1 GENERATE_UPDATE_JSON=0
+fi
 if [ "${#AVAILABLE_DEVICES[@]}" -gt 0 ]; then
     for dev in "${AVAILABLE_DEVICES[@]}"; do
         DEVICE_MAP["${dev}"]=1

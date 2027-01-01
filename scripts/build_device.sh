@@ -73,10 +73,21 @@ set +u
 source "${WORK_DIR}/venv/bin/activate"
 set -u
 
-eval "$(python3 "${SCRIPT_DIR}/device_config.py" --device "${DEVICE_SPEC}" --shell-env)"
+DEVICE_ENV="$(python3 "${SCRIPT_DIR}/device_config.py" --device "${DEVICE_SPEC}" --shell-env)"
+eval "${DEVICE_ENV}"
 
 BUILD_SOC="${CFG_SOC}"
 TARGET_DEVICE="${CFG_DEVICE}"
+
+if [ "${CFG_DEVICE_SPEC}" = "sm8735/xiaomi-yupei" ]; then
+    if [ "${PABL_EXPERIMENTAL_YUPEI:-0}" != 1 ] || [ "${CLEAN_BUILD}" != 1 ] ||
+       [ "${BUILD_TARGET:-DEBUG}" != DEBUG ] || [ "${BUILD_FLAVOR:-nosb}" != nosb ] ||
+       [ "${BUILD_VARIANT:-nosb_debug}" != nosb_debug ]; then
+        echo "ERROR: yupei requires --experimental-yupei --clean with nosb_debug." >&2
+        exit 2
+    fi
+    export GENERATE_UPDATE_JSON=0
+fi
 
 if [ "${CFG_NEEDS_FW_EXTRACT:-0}" = "1" ] && \
    [ ! -d "${REPO_WIN}/src_overlay/Platforms/${CFG_PACKAGE}/Device/${TARGET_DEVICE}/Binaries" ]; then
@@ -367,6 +378,10 @@ if [ -d "${LOCAL_EXTRACTED_DIR}" ]; then
         rm -f "Platforms/${CFG_PACKAGE}/Device/${TARGET_DEVICE}/.extract_stamp.json" \
               "Platforms/${CFG_PACKAGE}/Device/${TARGET_DEVICE}/extraction_report.json"
     fi
+fi
+
+if [ "${CFG_DEVICE_SPEC}" = "sm8735/xiaomi-yupei" ]; then
+    python3 "${SCRIPT_DIR}/yupei_hardware.py" --check-tree "Platforms/${CFG_PACKAGE}/Device/${TARGET_DEVICE}"
 fi
 
 # Install build-time generated headers directly into the WSL2 workspace so they never dirty src_overlay/.

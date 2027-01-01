@@ -41,7 +41,7 @@ def parse_int(val: int | str) -> int:
     raise ValueError(f"Expected int or numeric string, got {val!r}")
 
 
-def list_device_specs() -> list[str]:
+def list_device_specs(*, include_analysis: bool = False, include_experimental: bool = False) -> list[str]:
     if not DEVICES_DIR.is_dir():
         return []
     specs: list[str] = []
@@ -49,6 +49,13 @@ def list_device_specs() -> list[str]:
         if not soc_dir.is_dir():
             continue
         for cfg_path in sorted(soc_dir.glob("*.json"), key=lambda p: p.name):
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            # Keep extraction-only profiles out of build matrices and release jobs.
+            if not include_analysis and cfg.get("analysis_only"):
+                continue
+            # Keep experimental profiles out of default matrices.
+            if not include_experimental and cfg.get("experimental"):
+                continue
             specs.append(f"{soc_dir.name}/{cfg_path.stem}")
     return specs
 
@@ -113,6 +120,8 @@ def build_bootimg_device_cmdline(cfg: dict) -> str:
 
 
 def emit_shell_env(cfg: dict) -> str:
+    if cfg.get("analysis_only"):
+        raise ValueError(f"{cfg['soc']}/{cfg['device']} is for offline extraction only. Build disabled.")
     bootshim = cfg["bootshim"]
     bootimg = cfg["bootimg"]
     release = cfg["release"]
@@ -158,12 +167,13 @@ def emit_shell_env(cfg: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Inspect or export device build profiles.")
     parser.add_argument("--list", action="store_true", help="List available <soc>/<device> profiles")
+    parser.add_argument("--include-experimental", action="store_true", help="Include experimental local-only profiles in --list")
     parser.add_argument("--device", default="", help="Device spec '<soc>/<device>'")
     parser.add_argument("--shell-env", action="store_true", help="Print shell-eval-safe CFG_* assignments")
     args = parser.parse_args(argv)
 
     if args.list:
-        for spec in list_device_specs():
+        for spec in list_device_specs(include_experimental=args.include_experimental):
             print(spec)
         return 0
 
@@ -172,7 +182,10 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_device_spec(args.device)
     if args.shell_env:
-        print(emit_shell_env(cfg))
+        try:
+            print(emit_shell_env(cfg))
+        except ValueError as exc:
+            parser.error(str(exc))
     else:
         print(json.dumps(cfg, indent=2))
     return 0

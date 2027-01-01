@@ -359,6 +359,16 @@ def verify_universal_core(
     dxe_pe: bytes,
 ) -> None:
     vcfg = cfg["verify"]
+    overlay_dir, _ = resolve_device_dirs(cfg)
+    pcd_inc = overlay_dir / "PcdsFixedAtBuild.dsc.inc"
+    battery_fallback_mv = 0
+    if pcd_inc.is_file():
+        m_batt = re.search(
+            r'PcdPablBatteryFallbackMv\s*\|\s*(0x[0-9A-Fa-f]+|\d+)',
+            pcd_inc.read_text(encoding="utf-8", errors="ignore"),
+        )
+        if m_batt:
+            battery_fallback_mv = int(m_batt.group(1), 0)
     sec_tok = (vcfg.get("sec_finder_token") or "PakalaSecFinder").encode("ascii")
     stage_token = ROOT / "emergencyunlockplz"
     assert not stage_token.exists(), (
@@ -604,7 +614,6 @@ def verify_universal_core(
         b"Battery Voltage - %u mV (Critical: %u mV, %a)\x00",
         b"LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately\x00",
         b"Battery Voltage - unavailable\x00",
-        b"Warning: unable to read charger flash status (%r), bypassing check\n",
         b"Trailing Boot - present (%a), OEM Key: match (%a)\x00",
         b"Trailing Boot - present (%a), OEM Key: mismatch (%a)\x00",
         b"Trailing Boot - present (%a), OEM Key: no-avb (%a)\x00",
@@ -911,9 +920,7 @@ def verify_universal_core(
                 f"{img_path.name}: non-NO_AVB LinuxLoader unexpectedly compiled RPMB string {rpmb_dead!r}"
             )
 
-    overlay_dir, _ = resolve_device_dirs(cfg)
     expected_super_csv = "odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"
-    pcd_inc = overlay_dir / "PcdsFixedAtBuild.dsc.inc"
     if pcd_inc.is_file():
         m_sup = re.search(
             r'PcdPablSuperRequiredPartitions\s*\|\s*"([^"]+)"',
@@ -951,6 +958,10 @@ def verify_universal_core(
         assert safe_ok, (
             f"{img_path.name}: LinuxLoader does not encode PcdPablTopSafeAreaPx={expected_top_safe_area}"
         )
+    if battery_fallback_mv == 0:
+        core_ll_strings.append(
+            b"Warning: unable to read charger flash status (%r), bypassing check\n"
+        )
     if banner_model:
         core_ll_strings.append(banner_model.encode("ascii") + b"\x00")
     if abl_product:
@@ -958,6 +969,19 @@ def verify_universal_core(
 
     for s in core_ll_strings:
         assert s in ll_pe, f"{img_path.name}: LinuxLoader missing Core string {s!r}"
+
+    if battery_fallback_mv != 0:
+        # Opt-in strict ChargerEx policy makes the legacy generic fallback branch
+        # unreachable, so the compiler folds its messages out of LinuxLoader.
+        for legacy_batt in (
+            b"Warning: unable to read charger flash status (%r), bypassing check\n",
+            b"Error battery voltage: %d ",
+            b"Error battery check status: %r voltage: %d\n",
+        ):
+            assert legacy_batt not in ll_pe, (
+                f"{img_path.name}: LinuxLoader compiled legacy ChargerEx fallback "
+                f"{legacy_batt!r} despite PcdPablBatteryFallbackMv={battery_fallback_mv}"
+            )
 
     for u16_s in ["kernel_boot", "pabl_fb", "raw_boot", "_ab", "vbmeta_a"]:
         assert u16_s.encode("utf-16le") in ll_pe, (
@@ -1296,6 +1320,14 @@ def inspect_target_image(img_path: Path, cfg: dict) -> dict:
     ram_pe = get_pe("RamPartitionDxe")
     smbios_pe = get_pe("SmBiosTableDxe")
     ll_pe = get_pe("LinuxLoader")
+    hardware = {}
+    if (cfg["soc"], cfg["device"]) == ("sm8735", "xiaomi-yupei"):
+        import yupei_hardware
+
+        for marker in (b"battery-vadc", b"VBATT", b"battery-charger-init",
+                       b"battery-voltage-source", b"battery-voltage-boot", b"exfg"):
+            assert marker in ll_pe, f"{img_path.name}: missing yupei VADC marker {marker!r}"
+        hardware["yupei_hardware"] = yupei_hardware.verify_image(boot, outer, inner)
     pei_pe = get_pei_pe()
     cpudxe_pe = get_pe_by_guid("b8d9777e-d72a-451f-9bdb-bafb52a68415")
     dxe_pe = get_pe("DxeCore")
@@ -1429,6 +1461,7 @@ def inspect_target_image(img_path: Path, cfg: dict) -> dict:
     )
 
     return {
+        **hardware,
         "file": str(img_path),
         "total_size": boot["total_size"],
         "sha256": boot["sha256"],
@@ -1457,8 +1490,16 @@ def verify_tb522_sec_protocol_finder() -> dict:
     )
     if not uefi_a.exists():
         return {"status": "SKIPPED (local uefi_a.img readback not present)"}
-    data = uefi_a.read_bytes()
+    result = resolve_pakala_sec_protocols(uefi_a.read_bytes())
+    assert result["sched_intf_phys"] == "0xa703ce48", result
+    assert result["sec_dtb_phys"] == "0xa703c0e8", result
+    return result
+
+
+def resolve_pakala_sec_protocols(data: bytes) -> dict:
+    """Run the Pakala SEC finder on a stock UEFI image without assuming TB522 table addresses."""
     fv0_off = data.find(b"_FVH") - 0x28
+    assert fv0_off >= 0, "Missing outer firmware volume"
     fv = data[fv0_off : fv0_off + 0x400000]
     te_off = 0x1000
     while struct.unpack_from("<I", fv, te_off)[0] != 0xAA645A56:
@@ -1569,8 +1610,7 @@ def verify_tb522_sec_protocol_finder() -> dict:
 
     sched_phys = find_proto("8ec2bd8d-56d7-49ef-8796-631778f8ebf8")
     dtb_phys = find_proto("3a06e1e8-61f6-11eb-bbed-4b476e2ff6a7")
-    assert sched_phys == 0xA703CE48, f"Expected SchedIntf 0xA703CE48, got 0x{sched_phys:x}"
-    assert dtb_phys == 0xA703C0E8, f"Expected SecDtb 0xA703C0E8, got 0x{dtb_phys:x}"
+    assert sched_phys and dtb_phys and sched_phys != dtb_phys, "Missing or ambiguous SEC protocols"
     return {
         "xblcore_te_phys": f"0x{0xA7000000 + te_off:08x}",
         "sched_intf_phys": f"0x{sched_phys:08x}",
@@ -2051,6 +2091,8 @@ def verify_declarative_extract_profile(cfg: dict, product_out: Path) -> dict:
 def verify_single_device(cfg: dict, out_root: Path, variant: str) -> dict:
     soc = cfg["soc"]
     device = cfg["device"]
+    if (soc, device) == ("sm8735", "xiaomi-yupei") and variant != "nosb_debug":
+        raise ValueError("yupei only supports nosb_debug")
     product_out = out_root / "target" / "product" / soc / device / variant
     img_name = cfg["bootimg"]["output_image_name"]
     fd_name = cfg["bootimg"]["intermediate_fd_name"]
@@ -2065,8 +2107,10 @@ def verify_single_device(cfg: dict, out_root: Path, variant: str) -> dict:
     fd_bytes = fd_path.read_bytes()
     fd_sha = sha256_bytes(fd_bytes)
     assert fd_sha == img_res["fd_sha256"], f"{fd_name} does not match {img_name} FD payload"
-    noavb_vbh_res = verify_noavb_vbh(img_path, cfg, fd_bytes)
     extract_profile_res = verify_declarative_extract_profile(cfg, product_out)
+    if "yupei_hardware" in img_res and not extract_profile_res["intermediate_dtb_sha256_verified"]:
+        raise ValueError("yupei requires the verified .12 intermediate DTB")
+    noavb_vbh_res = verify_noavb_vbh(img_path, cfg, fd_bytes)
 
     vcfg = cfg["verify"]
     report = {

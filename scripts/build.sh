@@ -13,7 +13,6 @@ DRY_RUN=0
 QUIET=0
 ERROR_POLICY="fail-fast"
 LIST_TARGETS=0
-EXPERIMENTAL_YUPEI=0
 LOCK_STATUS_ONLY=0
 LOCK_NO_WAIT=0
 LOCK_TIMEOUT="${PABL_BUILD_LOCK_TIMEOUT:-}"
@@ -37,13 +36,13 @@ Rules:
   - 'all' cannot be combined with any other target.
   - 'all_devices' cannot be combined with specific <soc>/<device> targets.
   - Device firmware targets are always built before ota_module (serially).
+  - Experimental device profiles (for example sm8735/xiaomi-yupei) are built only
+    when named explicitly, require a clean build, and are not part of all_devices/all.
   - All builds acquire a global flock lock at ${LOCK_FILE} (override with PABL_BUILD_LOCK_FILE).
     By default, concurrent invocations wait in queue until the active build finishes.
 
 Options:
   --target <list>        Comma-separated target list (required to build)
-  --experimental-yupei   Local clean NOSB build only; requires --target sm8735/xiaomi-yupei
-                         and --clean
   --clean                Clean build for device targets (default, CLEAN_BUILD=1)
   --incremental          Incremental build for device targets (CLEAN_BUILD=0; ota_module is always CLEAN)
   --dry-run              Expand targets and print execution plan table without building or locking
@@ -219,10 +218,6 @@ while [ "$#" -gt 0 ]; do
             LIST_TARGETS=1
             shift
             ;;
-        --experimental-yupei)
-            EXPERIMENTAL_YUPEI=1
-            shift
-            ;;
         --lock-status)
             LOCK_STATUS_ONLY=1
             shift
@@ -320,23 +315,21 @@ if [ "${LOCK_STATUS_ONLY}" -eq 1 ]; then
 fi
 
 AVAILABLE_DEVICES=()
-LIST_ARGS=()
-# The experimental Pad 8 profile is local-only and hidden from default target
-# listings and from all/all_devices expansion.
-if [ "${EXPERIMENTAL_YUPEI}" -eq 1 ]; then
-    LIST_ARGS=(--include-experimental)
-fi
+# The experimental Pad 8 profile is excluded from all/all_devices expansion.
 while IFS= read -r dev; do
     dev="$(trim_ws "${dev}")"
     if [ -n "${dev}" ]; then
         AVAILABLE_DEVICES+=("${dev}")
     fi
-done < <(python3 "${SCRIPT_DIR}/device_config.py" --list "${LIST_ARGS[@]}")
+done < <(python3 "${SCRIPT_DIR}/device_config.py" --list)
 
 if [ "${LIST_TARGETS}" -eq 1 ]; then
-    if [ "${#AVAILABLE_DEVICES[@]}" -gt 0 ]; then
-        printf '%s\n' "${AVAILABLE_DEVICES[@]}"
-    fi
+    while IFS= read -r dev; do
+        dev="$(trim_ws "${dev}")"
+        if [ -n "${dev}" ]; then
+            printf '%s\n' "${dev}"
+        fi
+    done < <(python3 "${SCRIPT_DIR}/device_config.py" --list --include-experimental)
     printf '%s\n' "ota_module" "all_devices" "all"
     exit 0
 fi
@@ -382,17 +375,26 @@ if [ "${NON_EMPTY_TARGET_ARG_SEEN}" -eq 0 ] || [ "${#PARSED_TOKENS[@]}" -eq 0 ];
 fi
 
 declare -A DEVICE_MAP=()
-if [ "${EXPERIMENTAL_YUPEI}" -eq 1 ]; then
-    if [ "${#PARSED_TOKENS[@]}" -ne 1 ] || [ "${PARSED_TOKENS[0]}" != "sm8735/xiaomi-yupei" ]; then
-        echo "ERROR: --experimental-yupei requires only sm8735/xiaomi-yupei." >&2
-        exit 2
+YUPEI_TARGET="sm8735/xiaomi-yupei"
+REQUESTED_YUPEI=0
+for tok in "${PARSED_TOKENS[@]}"; do
+    if [ "${tok}" = "${YUPEI_TARGET}" ]; then
+        REQUESTED_YUPEI=1
     fi
+done
+if [ "${REQUESTED_YUPEI}" -eq 1 ]; then
+    for tok in "${PARSED_TOKENS[@]}"; do
+        if [ "${tok}" != "${YUPEI_TARGET}" ] && [ "${tok}" != "ota_module" ]; then
+            echo "ERROR: ${YUPEI_TARGET} is an experimental target; it cannot be combined with '${tok}'." >&2
+            exit 2
+        fi
+    done
     if [ "${CLEAN_BUILD}" != 1 ]; then
         echo "ERROR: yupei requires --clean." >&2
         exit 2
     fi
     echo "WARNING: Xiaomi Pad 8 NOSB PABL-FB build (nosb_debug)." >&2
-    DEVICE_MAP["sm8735/xiaomi-yupei"]=1
+    DEVICE_MAP["${YUPEI_TARGET}"]=1
     export PABL_EXPERIMENTAL_YUPEI=1 GENERATE_UPDATE_JSON=0
 fi
 if [ "${#AVAILABLE_DEVICES[@]}" -gt 0 ]; then

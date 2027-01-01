@@ -83,7 +83,7 @@ if [ "${CFG_DEVICE_SPEC}" = "sm8735/xiaomi-yupei" ]; then
     if [ "${PABL_EXPERIMENTAL_YUPEI:-0}" != 1 ] || [ "${CLEAN_BUILD}" != 1 ] ||
        [ "${BUILD_TARGET:-DEBUG}" != DEBUG ] || [ "${BUILD_FLAVOR:-nosb}" != nosb ] ||
        [ "${BUILD_VARIANT:-nosb_debug}" != nosb_debug ]; then
-        echo "ERROR: yupei requires --experimental-yupei --clean with nosb_debug." >&2
+        echo "ERROR: yupei requires PABL_EXPERIMENTAL_YUPEI=1 (set by scripts/build.sh), --clean and nosb_debug." >&2
         exit 2
     fi
     export GENERATE_UPDATE_JSON=0

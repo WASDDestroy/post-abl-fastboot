@@ -1,0 +1,330 @@
+{
+  "analysis_only": false,
+  "experimental": true,
+  "soc": "sm8735",
+  "silicon": "Sm8750",
+  "device": "xiaomi-yupei",
+  "product_tag": "YUPEI",
+  "aliases": [
+    "yupei",
+    "25097RP43C",
+    "Xiaomi Pad 8",
+    "xiaomi-yupei"
+  ],
+  "package": "PakalaPkg",
+  "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
+  "fd_filename": "SM8750_EFI.fd",
+  "silicon_seed_from": "Silicon/QC/Sm8850/QcomPkg",
+  "extra_submodules": [],
+  "bootshim": {
+    "mode": "default",
+    "uefi_base": "0xFF300000",
+    "uefi_size": "0x00400000",
+    "custom_src": null
+  },
+  "bootimg": {
+    "header_version": 4,
+    "pagesize": 4096,
+    "os_version": "17.0.0",
+    "os_patch_level": "2026-09-01",
+    "payload_mode": "postbuild_bootpayload",
+    "append_dtb": null,
+    "output_image_name": "uefi_yupei_nosb_v4.img",
+    "intermediate_fd_name": "SM8750_EFI_YUPEI_NOSB.fd",
+    "intermediate_dtb": {
+      "src": "Platforms/PakalaPkg/Device/xiaomi-yupei/DeviceTreeBlob/Android/android-yupei.dtb",
+      "dst": "yupei_sm8735.dtb"
+    }
+  },
+  "oem_profile": {
+    "library": "xiaomi",
+    "has_oemowninfo": false,
+    "has_rpmb_region": false,
+    "has_boardid_dxe": false,
+    "has_bl_unlock_sn": false,
+    "wifi_only_no_imei": true,
+    "has_xiaomi_miproduct_noavb_patch": true,
+    "fastboot_hotkey": "vol_up_down",
+    "boot_hw_wdog_guard": true,
+    "supports_no_avb": true,
+    "has_dataext": false
+  },
+  "no_avb_vbh": {
+    "digest_sha256": "9fbc1b6e1f3f0a18b306b7a4ff2df16600e05e595f1c3f85a8843cea3723a41c",
+    "vbmeta_chain_size": 18432,
+    "os_version": 245760,
+    "security_patch": 2473,
+    "source": "First-install-only static fallback for OS4.0.12.0.XPZCNXM (2026-09 patch): stock yupei chain vbmeta(10224) + boot(2368) + recovery(2240) + vbmeta_system(3600). OTA migration captures the target stock chain into pabl_noavb_vbh (misc+0x3000); after a manual firmware change run 'pabld capture-vbh' with the new unmodified stock images."
+  },
+  "firmware_extract": {
+    "baseline_version": "OS4.0.12.0.XPZCNXM",
+    "uefi_elf_sha256": "e3af3b8c7897c666796d86927da6fe3dd5c15411b7d332ffdb2d67ca68de85f8",
+    "vendor_boot_sha256": "40f2db22ac2e6234ee76970e3be9129cf8e923dad90264fc016fe1a4c8f87765",
+    "android_dtb_model": "Qualcomm Technologies, Inc. TunaP SoC",
+    "android_dtb_sha256": "fc0dafa1a2dd7f0c8ef48307e97cbc9fe4e02641fbe8fee6ba460df738852937",
+    "expected_raw_files_count": 73,
+    "dxe_guids": {
+      "EXFG": "0a6063f5-8fea-4c48-9143-911c2a8e7eb6"
+    },
+    "patched_dxe_sha256": {
+      "SPMIDxe": "8bdb15a876a4bc77c1b69de5006c1ed65e997f8da4af9bc622b6c943f9aa7655",
+      "UFSDxe": "2646a595cc89e17b0908d3180eb494b4341c929ffebefb8d7997c3f99200e25d",
+      "UsbConfigDxe": "0d7f4cd3ee69bfcd4d4f0cebc5faaba583f8571c034d51906410118ed89507a9",
+      "ClockDxe": "0c7bf0ebb994b0f39a7d59178b8c96772ba68f663d3e9802f9bdeb0c5edfbe44",
+      "PmicDxe": "941c6b82e7dd5bb1d2866efd09a9f42bd3ecbbec8ce520b3e9b6992d59a90e3e",
+      "QcomWDogDxe": "a050df86d73994c3e1fae340f226aa67aa0d7f1a325d544bad5e3723e572e378",
+      "EXFG": "4830ca87f7abb3d2173079efd6f15500feaa5bbea70a2bf6fd6d7cc9779a1d28",
+      "ButtonsDxe": "cbd96b02b833d2eae682afe6d4b15cb4055025f0f6634c923b01a69808575441"
+    },
+    "source_dxe_sha256": {
+      "SPMIDxe": "83252a2abc31226e8872e4fca9cef807466313aa68e3c8674d5f623b75d383de",
+      "UFSDxe": "31d6864464f2b8c429a4f1f6dedd7ee3b440e4030a6c3977cd80600fe4207d51",
+      "UsbConfigDxe": "8f70686b0fafd486103059b255af2801f9ba701a3c1ea26a68ecccf6fc38e246",
+      "ClockDxe": "00a4bd0c2875340e9bc25a98d75d2fead3cfdc90c48585895c25a2bca6efde11",
+      "PmicDxe": "b52d4903f4c8cbfdb0bc66aad1b8ba7a2f0b412007005c878726c4191f53d399",
+      "QcomWDogDxe": "65c6068e23c99a515e23e5c3222345d53327911091af106f6f9de1a3e6ae900c",
+      "EXFG": "2876467e5e5cd5d65c9653f933f355fefc474e061252c395706c294cd12ca643",
+      "ButtonsDxe": "15d7956e08a8d1d9e5c6a0e2fa9a50ff8e2fd18e09b4d3da6cdf0c91a51f2dc6"
+    }
+  },
+  "verify": {
+    "expected_resolution": [
+      3200,
+      2136
+    ],
+    "smbios_tokens": [
+      "Xiaomi",
+      "Xiaomi Pad 8",
+      "yupei"
+    ],
+    "abl_product": "yupei",
+    "banner_model": "Xiaomi Pad 8",
+    "local_extracted_dir": null,
+    "omitted_dxe_guids": [
+      "3cf7f36e-5a97-496a-bb4b-d4f9937fa311",
+      "7942a7eb-b7d5-4e2e-b908-831e4de55b58"
+    ],
+    "required_dxe_guids": {
+      "EXFG": "0a6063f5-8fea-4c48-9143-911c2a8e7eb6",
+      "FontDxe": "4f8b9c12-7a3e-4d56-9b21-6c4e8a10f3d5",
+      "PmicDxe": "5776232e-082d-4b75-9a0e-fe1d13f7a5d9",
+      "QcomChargerDxeLA": "4bce7f36-428e-4393-99e3-7e0844404dba"
+    },
+    "required_raw_files": [
+      "Panel_P82_42_02_0a_dualdsi_dsc_vid.xml",
+      "Panel_P82_35_02_0b_dualdsi_dsc_vid.xml"
+    ],
+    "apriori_order": [
+      [
+        "I2CDxe",
+        "04de8591-d2b3-4077-bbbe-b12070094eb6"
+      ],
+      [
+        "EXFG",
+        "0a6063f5-8fea-4c48-9143-911c2a8e7eb6"
+      ],
+      [
+        "SPMIDxe",
+        "2a7b4bef-80cd-49e1-b473-374ba4d673fc"
+      ],
+      [
+        "PmicDxe",
+        "5776232e-082d-4b75-9a0e-fe1d13f7a5d9"
+      ],
+      [
+        "UsbPwrCtrlDxe",
+        "11faed4c-b21f-4d88-8e48-c4c28a1e50df"
+      ],
+      [
+        "QcomChargerDxeLA",
+        "4bce7f36-428e-4393-99e3-7e0844404dba"
+      ],
+      [
+        "ChargerExDxe",
+        "2e3042f3-2bb9-463f-8866-56d75b7c4ab0"
+      ],
+      [
+        "UsbfnDwc3Dxe",
+        "94f8a6a7-dc34-4101-88c1-99179cceae83"
+      ]
+    ],
+    "dxe_binary_patches": {
+      "SPMIDxe": [
+        [
+          "0x0157C",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x02DC0",
+          "00008052c0035fd6"
+        ]
+      ],
+      "UFSDxe": [
+        [
+          "0x0AFA8",
+          "210080d2fe050094"
+        ],
+        [
+          "0x12050",
+          "e00313aa0100805254fcff9703000014"
+        ],
+        [
+          "0x13DA8",
+          "5a340014"
+        ],
+        [
+          "0x14040",
+          "c8330014"
+        ],
+        [
+          "0x1BCCC",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x20F10",
+          "1f0840f2c17bf9546ab2b7d20b9cbad21f000aeb437bf9541f000beb027bf954080440f91f010aeba37af9541f010beb627af954090c40f93f010aeb037af9543f010bebc279f95495cbff17000000001f0840f26182f9546ab2b7d20b9cbad21f000aebe381f9541f000beba281f954080440f91f010aeb4381f9541f010beb0281f954091040f93f010aeba380f9543f010beb6280f95427ccff17"
+        ]
+      ],
+      "UsbConfigDxe": [
+        [
+          "0x03FE4",
+          "6e000014"
+        ],
+        [
+          "0x04BF8",
+          "09000014"
+        ]
+      ],
+      "ClockDxe": [
+        [
+          "0x041F8",
+          "15000014"
+        ]
+      ],
+      "PmicDxe": [
+        [
+          "0x16B34",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x208D0",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x2ED6C",
+          "e51b0094"
+        ],
+        [
+          "0x2ED94",
+          "db1b0094"
+        ],
+        [
+          "0x2EEC8",
+          "8e1b0094"
+        ],
+        [
+          "0x2F050",
+          "2c1b0094"
+        ],
+        [
+          "0x2F074",
+          "231b0094"
+        ],
+        [
+          "0x35D00",
+          "6006003541060035240600b4487c08531f410271c1050054481c00121f3d0171200200541f490171800300547f040071e1040054890040391f410171000100541f2d0171600000541f950371010400543f050071c10300541700001489030035150000147f0c007121030054890240b93f3d0271c1020054890040393f1d007161020054890440393f0102710102005489084039efffff177f14007181010054890840393f3d02712101005489104039e9000035e503032ae303022a22008052fd7bbfa9fd030091c4aaff1720008052c0035fd6"
+        ]
+      ],
+      "QcomWDogDxe": [
+        [
+          "0x02450",
+          "00008052c0035fd6"
+        ]
+      ],
+      "EXFG": [
+        [
+          "0x01828",
+          "11000014"
+        ],
+        [
+          "0x01C94",
+          "80000035e80b40b91f09007100020054ff0b00b9"
+        ]
+      ],
+      "ButtonsDxe": [
+        [
+          "0x03FB8",
+          "07000014"
+        ],
+        [
+          "0x04024",
+          "f9ffff17"
+        ],
+        [
+          "0x04060",
+          "eaffff17"
+        ]
+      ]
+    },
+    "memory_map_checks": [
+      {
+        "name": "Global SYNC",
+        "addr": "0x82600000",
+        "length": "0x00100000"
+      },
+      {
+        "name": "Qcom Ramoops",
+        "addr": "0xA3500000",
+        "length": "0x00400000"
+      },
+      {
+        "name": "FD Reserved I",
+        "addr": "0xA7000000",
+        "length": "0x00400000"
+      },
+      {
+        "name": "UEFI Stack",
+        "addr": "0xA760D000",
+        "length": "0x00040000"
+      },
+      {
+        "name": "Display Demura",
+        "addr": "0xB81C0000",
+        "length": "0x02C80000"
+      },
+      {
+        "name": "DXE Heap",
+        "addr": "0xBAE40000",
+        "length": "0x1D1C0000"
+      },
+      {
+        "name": "Kernel Log",
+        "addr": "0xF3000000",
+        "length": "0x00200000"
+      },
+      {
+        "name": "Display Reserved",
+        "addr": "0xFC800000",
+        "length": "0x02B00000"
+      },
+      {
+        "name": "UEFI FD",
+        "addr": "0xFF300000",
+        "length": "0x00400000"
+      }
+    ],
+    "sec_finder_token": "PakalaSecFinder",
+    "dload_cookie_addr": "0x01FD9000",
+    "check_bds_linuxloader_only": true,
+    "check_sec_finder_unit": false,
+    "check_gpt4_templates": false,
+    "stock_inputs_sha256": {
+      "dtbo.img": "c6599670297a8d02eb2b8164ad855cdc67c54f0ed855563718898a55a0c12417",
+      "xbl_config.elf": "c51f9b949c8fca7ff434ac722142778f72650c8c0efb1f7a1431e44a42daeafa"
+    }
+  },
+  "release": {
+    "include_gpt_tool": false,
+    "generate_update_json": false
+  }
+}

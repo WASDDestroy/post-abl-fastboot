@@ -43,8 +43,9 @@ READ_LOCK_STATUS   = TRUE
   INF AndromedaPkg/Driver/RamPartitionDxe/RamPartitionDxe.inf
   !include $(PACKAGE_NAME)/Device/$(TARGET_DEVICE)/DXE.inc
 
-  # Secure Boot Key Enroll
+!if "$(TARGET_DEVICE)" != "xiaomi-yupei"
   INF AndromedaPkg/Driver/SecureBootProvisioningDxe/SecureBootProvisioningDxe.inf
+!endif
 
   INF EmbeddedPkg/Drivers/VirtualKeyboardDxe/VirtualKeyboardDxe.inf
 

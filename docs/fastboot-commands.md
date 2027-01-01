@@ -18,6 +18,10 @@ fastboot oem help wdog     # 按关键字不区分大小写检索
 
 ## 命令放行与安全门控
 
+在 yupei 的 `nosb_debug` 版本中，`fastboot getvar battery-voltage-source` 返回实时电压来源或错误。`fastboot getvar battery-voltage-boot` 单独返回本次 XBL 启动时的电压（mV），无有效记录时返回 `unavailable`。菜单在实时电压不可用时显示带 XBL 标记的启动值。它不会随充放电更新，也不参与 `battery-soc-ok` 判断。
+
+来源 `vadc` 表示通过 .12 的 VBATT 通道采样。`battery-vadc` 给出最近一次转换的设备号、通道号、返回码、状态、物理值、微伏数及原始码。`battery-charger-init` 记录启动时的 ChargerEx 协议、在位、直接电压和刷写许可查询结果。两项均用于诊断。以 `battery-soc-ok` 查询当下的刷写许可，设备仍会在刷写检查时重新读取供电状态。
+
 - 常规命令默认放行：`fetch:`、非关键分区 `flash:` / `erase:`、`set_active`、`boot`、`snapshot-update cancel` 以及 `fastboot -w` 在锁定或解锁状态下均可直接执行。
 - 关键分区保护：以下分区（含 `flash:`、`erase:` 及单端 GPT 刷入）必须先执行 `fastboot flashing unlock_critical` 才能写入或擦除：
   - 引导固件与分区表：`abl`、`rpm`、`tz`、`sdi`、`xbl`、`hyp`、`pmic`、`bootloader`、`devinfo`、`partition`（含 `partition:<LUN>` 与 `partition-erase:<LUN>`）、`mibib`、`devcfg`、`ddr`、`frp`、`cdt`、`cmnlib`、`cmnlib64`、`keymaster`、`mdtp`、`aop`、`multiimgoem`、`secdata`、`imagefv`、`qupfw`、`uefisecapp`、`shrm`、`cpucp`、`storsec`、`pvmfw`、`qvmfw`

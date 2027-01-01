@@ -27,6 +27,7 @@
 | `sm8750/xiaomi-piano` | Xiaomi Pad 8 Pro（piano / 25091RP04C） | SM8750 | ✅ |
 | `sm8750/xiaomi-bixi` | Xiaomi MIX Flip 2（bixi / O8，2505APX7BC / 2505APX7BG） | SM8750 | ✅ |
 | `sm8735/xiaomi-onyx` | Redmi Turbo 4 Pro（onyx / 25053RT47C） | SM8735 | ✅ |
+| [`sm8735/xiaomi-yupei`](docs/adaptation/yupei.md) | Xiaomi Pad 8（yupei / 25097RP43C） | SM8735P | ⌛️ 实验性本地构建（`nosb_debug`）。历史镜像已验证显示、实时电压、Android 启动及一次全量 OTA；验证镜像 `#330` 已临时引导验证菜单、按键、Fastboot/VADC、Android 交接及槽位 B 前段安装，安装后复测设备信息、实时电压变化与 Android 启动通过。充电、增量 OTA 未验证 |
 | `sm8475/xiaomi-mayfly` | Xiaomi 12S（mayfly / L3S，非 NO_AVB / AVB2 透传参考实现） | SM8475 | ✅ |
 | `sm8550/xiaomi-vermeer` | Redmi K70（vermeer / 23113RKC6C） | SM8550 | ✅ |
 
@@ -115,6 +116,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 桥接配置全流程。
 - [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
 - [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）与 Xiaomi 12S（`mayfly`，非 NO_AVB 参考实现）的内存映射、电量计与 DXE 补丁及实机验证记录。
+- [Xiaomi Pad 8（yupei）设备档案](docs/adaptation/yupei.md)：SM8735P 平板在 OS4.0.12.0.XPZCNXM 上的 PABL-FB 适配，含设备覆盖层、DXE 补丁、NO_AVB 路径 A、实时电量读取、构建校验与实机验证状态；记录全量 OTA 实机结果以及充电、增量 OTA 等未验证项与实验性本地构建限制。
 - [平台适配与底层补丁](docs/platform-adaptation.md)：内存映射、高分屏帧缓冲适配、Post-ABL DXE 驱动补丁与多硅片厂商解耦架构。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。
 - [`misc` 分区布局与空间规划](docs/misc-partition-layout.md)：`misc` 分区完整字节偏移映射表、各 PABL-FB 结构体内部保留空间、剩余容量统计与新增功能分配核查清单。

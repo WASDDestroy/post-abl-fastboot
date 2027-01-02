@@ -1,8 +1,8 @@
-# Redmi K70（`xiaomi-vermeer` / SM8550）PABL-FB 适配说明
+# Redmi K70（`xiaomi-vermeer` / SM8550）适配记录
 
-[返回 README](../../README.md) | [小米（Xiaomi）设备适配速查](xiaomi.md) | [新设备适配完整指南](new-device-guide.md)
+[返回小米适配情况](../status.md) | [小米厂商通用参考](../../xiaomi.md) | [新设备适配完整指南](../../new-device-guide.md) | [返回 README](../../../../README.md)
 
-本文档记录 Redmi K70（`vermeer` / 型号 `23113RKC6C`）的 PABL-FB 初始适配与验证状态。通用移植流程与验收标准见[新设备适配完整指南](new-device-guide.md)。
+本文档记录 Redmi K70（`vermeer` / 型号 `23113RKC6C`）的 PABL-FB 初始适配与验证状态。通用移植流程与验收标准见[新设备适配完整指南](../../new-device-guide.md)。
 
 ## 设备与固件基线
 
@@ -33,7 +33,7 @@ OS3.0.308 的 `vendor_boot.img` 内含 8 个 Kalama FDT；`extract_dxe.py` 按�
 - `src_overlay/Platforms/KailuaPkg/`：新增 SM8550 `KailuaPkg` 公共源码与 `Device/xiaomi-vermeer` 覆盖层，仅提交纯源码与开源占位资产。
 - 7 个 Post-ABL DXE 补丁：`ClockDxe`、`PmicDxe`、`SPMIDxe`、`UFSDxe`、`UsbConfigDxe`、`QcomChargerDxeLA`、`QcomWDogDxe`（偏移、期望字节与补丁后 SHA-256 锁定在设备档案中）。
 - 36 字节开源 `ACPI/DSDT.aml` 头部桩与 72 字节空 Linux FDT 占位桩 `DeviceTreeBlob/Linux/linux-vermeer.dtb`。
-- **不提交** OEM `Binaries/`、`.efi`、`.depex`、Android DTB、分区表或日志；本地提取结果保留在被忽略的 `extracted/sm8550/xiaomi-vermeer/`。
+- 不提交 OEM `Binaries/`、`.efi`、`.depex`、Android DTB、分区表或日志；本地提取结果保留在被忽略的 `extracted/sm8550/xiaomi-vermeer/`。
 
 ## 构建、提取与校验
 
@@ -57,7 +57,7 @@ ALL VERIFICATION CHECKS PASSED.
 
 ## 状态与注意事项
 
-- **已验证**：本分支在最新 `origin/main`（`65d275e`）上通过声明式提取、干净构建和 `verify_rebuilt_images.py` 全部校验；设备所有者此前已在同一台 K70 上完成 PABL-FB v3.1.0 的 RAM/实机运行（包括伪回锁安装、USB Fastboot、尾随内核及 NO_AVB green/locked 引导）。
-- **待复核**：基于本 PR 最新 `main` 的 `uefi_vermeer_nosb_v4.img` 尚未重新写入设备验证。
+- 已验证：本分支在最新 `origin/main`（`65d275e`）上通过声明式提取、干净构建和 `verify_rebuilt_images.py` 全部校验；设备所有者此前已在同一台 K70 上完成 PABL-FB v3.1.0 的 RAM/实机运行（包括伪回锁安装、USB Fastboot、尾随内核及 NO_AVB green/locked 引导）。
+- 待复核：基于本 PR 最新 `main` 的 `uefi_vermeer_nosb_v4.img` 尚未重新写入设备验证。
 - 早期本地伪回锁安装使用了局部 `DeviceInfoInit` 变体（在 StockABL unlocked handoff 下允许 critical 分区写入）。本 PR 不包含该安全门控改动，详见 PR 讨论。
-- 最终合入前请按[贡献指南](../../CONTRIBUTING.md)复核固件基线、DXE 补丁与实机测试清单。
+- 最终合入前请按[贡献指南](../../../../CONTRIBUTING.md)复核固件基线、DXE 补丁与实机测试清单。

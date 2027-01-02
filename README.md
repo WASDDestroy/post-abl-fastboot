@@ -16,26 +16,9 @@
 
 ## 支持设备与适配状态
 
-| 设备档案 | 机型与代号 | SoC 平台 | 状态 |
-| --- | --- | --- | --- |
-| `sm8750/lenovo-tb522` | Lenovo Legion Tab Y900 13"（TB522FU / mojito） | SM8750 | ✅ |
-| `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | ✅ |
-| `sm8750/xiaomi-xuanyuan` | Xiaomi 15 Ultra（xuanyuan / O1，25010PN30C / 25019PNF3C） | SM8750 | ✅ |
-| `sm8750/xiaomi-dada` | Xiaomi 15（dada / O3） | SM8750 | ✅ |
-| `sm8750/xiaomi-warsaw` | Redmi K90 Ultra（warsaw / M332BF） | SM8750 | ✅ |
-| `sm8750/xiaomi-annibale` | Redmi K90（annibale / P11） | SM8750 | ✅ |
-| `sm8750/xiaomi-piano` | Xiaomi Pad 8 Pro（piano / 25091RP04C） | SM8750 | ✅ |
-| `sm8750/xiaomi-bixi` | Xiaomi MIX Flip 2（bixi / O8，2505APX7BC / 2505APX7BG） | SM8750 | ✅ |
-| `sm8735/xiaomi-onyx` | Redmi Turbo 4 Pro（onyx / 25053RT47C） | SM8735 | ✅ |
-| [sm8735/xiaomi-yupei](docs/adaptation/yupei.md) | Xiaomi Pad 8 | SM8735P | 实验性本地构建；重构版已验证启动（`#330`），同步上游后的 `#339` / `#341` 仅离线验收 |
-| `sm8475/xiaomi-mayfly` | Xiaomi 12S（mayfly / L3S，非 NO_AVB / AVB2 透传参考实现） | SM8475 | ✅ |
-| `sm8550/xiaomi-vermeer` | Redmi K70（vermeer / 23113RKC6C） | SM8550 | ✅ |
-| `sm8550/xiaomi-fuxi` | Xiaomi 13（fuxi / 2211133C） | SM8550 | ✅ |
-| `sm8550/xiaomi-nuwa` | Xiaomi 13 Pro（nuwa / M2，2210132C / 2210132G） | SM8550 | ✅ |
+已支持机型与验证状态按厂商独立维护，请前往统一入口查看：
 
-✅：完整支持；⌛️：验证中；❌：不支持
-
-其他厂商或新增机型请参阅下方多设备适配与厂商速查入口。
+- [支持设备与适配状态](docs/adaptation/adaptation-status.md)（按厂商索引 [联想](docs/adaptation/lenovo/status.md)、[小米](docs/adaptation/xiaomi/status.md) 及各机型独立档案 `docs/adaptation/<厂商>/<硅片>/<产品代号>.md`）
 
 ## 主要功能
 
@@ -67,10 +50,10 @@
 
 新增高通 SoC 或不同 OEM 机型时，通用核心与各厂商扩展能力完全解耦，可按厂商速查指引快速核对配置与兼容性要点：
 
+- [支持设备与适配状态](docs/adaptation/adaptation-status.md)：分厂商适配情况入口（联想、小米）与单机型档案导航。
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 NO_AVB 分区表重命名布局的完整移植步骤。
-- [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
-- [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Xiaomi 15 Ultra（`xuanyuan`）、Xiaomi MIX Flip 2（`bixi`）、Redmi K90 Ultra（`warsaw`）、Redmi K90（`annibale`）、Xiaomi Pad 8 Pro（`piano`）、Redmi Turbo 4 Pro（`onyx`）、Xiaomi 12S（`mayfly`）、Redmi K70（`vermeer`）、Xiaomi 13（`fuxi`）与 Xiaomi 13 Pro（`nuwa`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
-- [Xiaomi 13 适配说明](docs/adaptation/xiaomi-fuxi.md)：小米 13（`fuxi`）的上游主线重建档案、最小 Post-ABL DXE 补丁原则与实机验证状态。
+- [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：联想能力开关矩阵、私有数据结构偏移与通用适配要点。
+- [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：小米厂商扩展、HyperOS 4 一阶段补丁、快捷键覆写与通用试机建议。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
 ## 快速开始
@@ -116,9 +99,10 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 项目的所有底层技术细节、命令用法与编译刷入说明已按类别整理至 `docs/` 目录：
 
 - [快速开始指南](docs/quick-start.md)：从准备受支持固件、读出并修补 LUN4 分区表、备份关键数据、原厂 Fastboot 刷入、阅读许可协议、刷入尾随内核、浏览菜单与调整 GREEN/ORANGE 启动模式到从 PABL-FB 恢复原厂的完整入门指引。
+- [支持设备与适配状态](docs/adaptation/adaptation-status.md)：分厂商适配情况入口与 `docs/adaptation/<厂商>/<硅片>/<产品代号>.md` 单机型记录导航。
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 桥接配置全流程。
-- [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
-- [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）与 Xiaomi 12S（`mayfly`，非 NO_AVB 参考实现）的内存映射、电量计与 DXE 补丁及实机验证记录。
+- [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵、私有数据结构偏移与通用适配要点。
+- [小米设备适配速查](docs/adaptation/xiaomi.md)：小米厂商扩展、HyperOS 4 一阶段补丁与通用试机建议。
 - [平台适配与底层补丁](docs/platform-adaptation.md)：内存映射、高分屏帧缓冲适配、Post-ABL DXE 驱动补丁与多硅片厂商解耦架构。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。
 - [`misc` 分区布局与空间规划](docs/misc-partition-layout.md)：`misc` 分区完整字节偏移映射表、各 PABL-FB 结构体内部保留空间、剩余容量统计与新增功能分配核查清单。
@@ -130,6 +114,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。
+- [固件种子包维护与发布指南](docs/seed-maintenance.md)：最小未打补丁种子包的卡刷包直链解析、流式提取、本地发布与 CI 拉取配置。
 
 ## 参与贡献
 

@@ -1,30 +1,12 @@
 # 联想（Lenovo）设备适配速查
 
-[返回 README](../../README.md) | [平台适配与底层补丁](../platform-adaptation.md)
+[返回适配状态总入口](adaptation-status.md) | [联想设备适配情况](lenovo/status.md) | [返回 README](../../README.md) | [平台适配与底层补丁](../platform-adaptation.md)
 
-本文档汇总高通平台联想设备的 PABL-FB 适配边界、`OemPlatformLibLenovo` 能力开关矩阵、固件提取关注点与 Android OTA 桥接差异，供新增或维护联想机型时速查。
+本文档汇总高通平台联想设备的通用适配边界、`OemPlatformLibLenovo` 能力开关矩阵、私有数据结构偏移与通用适配步骤。各机型具体适配记录与验证状态见 [联想设备适配情况](lenovo/status.md)。
 
-## 已建档与参考机型
+## 参考机型差异
 
-- `sm8750/lenovo-tb522`（Lenovo Legion Tab Y900 13" / `TB522FU` / `mojito`，SM8750 / `PakalaPkg`）：
-  - 锁定 `ZUXOS_2.0.12.015_ST_260523`（`TB522FU_CN_OPEN_USER_Q00012.0_A16_ZUXOS_2.0.12.015_ST_260523`）单一原厂固件基线提取构建，已实机验证。
-  - 已实现：
-    - `oemowninfo` 分区支持
-    - RPMB `OemRegion` 支持
-    - `BoardIdDxe` 集成
-    - `BL_UNLOCK_SN1/2` 派生与发布
-    - 无基带 Wi-Fi-only 占位
-    - 开源 `AndromedaPkg/Driver/FontDxe/FontDxe.inf`
-    - 36 字节开源 `ACPI/DSDT.aml` 头部桩
-    - 7 个 Post-ABL 兼容性 DXE 补丁
-    - NO_AVB LUN4 零空洞更名分区布局（`xbmeta_a` / `qvmfw_a` / `qvmfw_b`）。
-- `TB710FU`（SM8650，分支参考）：
-  - 已具备：
-    - RPMB `OemRegion`
-    - `BoardIdDxe`
-    - `BL_UNLOCK_SN1/2`。
-  - 平台差异：
-    - 该机型分区表中不存在 `oemowninfo` 分区。
+- `TB710FU`（SM8650，分支参考）：已具备 RPMB `OemRegion`、`BoardIdDxe`、`BL_UNLOCK_SN1/2`；该机型分区表中不存在 `oemowninfo` 分区。
 
 ## `OemPlatformLibLenovo` 能力开关矩阵
 
@@ -43,9 +25,9 @@
 ## 新增联想机型快速适配步骤
 
 1. 设备目录与库绑定：在 `src_overlay/Platforms/<Pkg>/Device/<vendor>-<model>/` 下维护 `Defines.dsc.inc`（设置 `DEFINE OEM_PLATFORM_LIB_INF = QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf`）、`PcdsFixedAtBuild.dsc.inc`、`PlatformMemoryMapLib`（确保 `"Kernel Log"` 供动态 `ramoops` / `LIVE_RING` 发现）及显示面板 XML。
-2. 声明式设备配置：新建 `config/devices/<soc>/lenovo-<model>.json`，设置 `"aliases"`（对应 `ro.product.device` / `ro.product.model`）、`"bootshim"`、`"bootimg"`（v3/v4 与页面大小）、`"oem_profile"`（`"library": "lenovo"` 与对应的 5 项布尔字段）以及 `"verify"`（分辨率、SMBIOS、内存窗口、必要 DXE 与二进制补丁断言）。
-3. 原厂 DXE 兼容性分析：从原厂读取/解包 UEFI FV 提取核心驱动，重点核对 `ClockDxe` 显示时钟投票（CESTA）、`SPMIDxe` / `PmicDxe` 只读写保护、`QcomChargerDxeLA` 电压与温度查询、`UFSDxe` / `UsbConfigDxe` 外设状态保留以及 `BoardIdDxe` 依赖协议；具体参考 [TB522FU 底层补丁说明](../platform-adaptation.md)。
-4. BootImg 与 OTA 桥接核对：确认目标机型的 `boot` / `init_boot` 分区布局；使用 `scripts/gpt_tool.py`（`noavb-rename`）基于本机原厂 `gpt_main4.bin` 生成零空洞更名分区表后，`android_ota` 的 `pabld` 会零配置自动将 `xbmeta_a`、`qvmfw_a`、`qvmfw_b` 映射给 `update_engine`，无需编写机型专属 LBA 空洞表（旧版打洞用户升级新版模块时自动迁移）。
+2. 声明式设备配置：新建 `config/devices/<soc>/lenovo-<model>.json`，设置 `"aliases"`、`"bootshim"`、`"bootimg"`（v3/v4 与页面大小）、`"oem_profile"`（`"library": "lenovo"` 与对应的 5 项布尔字段）以及 `"verify"`。
+3. 原厂 DXE 兼容性分析：从原厂读取/解包 UEFI FV 提取核心驱动，重点核对 `ClockDxe` 显示时钟投票（CESTA）、`SPMIDxe` / `PmicDxe` 只读写保护、`QcomChargerDxeLA` 电压与温度查询、`UFSDxe` / `UsbConfigDxe` 外设状态保留以及 `BoardIdDxe` 依赖协议；具体参考 [平台适配与底层补丁](../platform-adaptation.md)。
+4. BootImg 与 OTA 桥接核对：确认目标机型的 `boot` / `init_boot` 分区布局；使用 `scripts/gpt_tool.py`（`noavb-rename`）基于本机原厂 `gpt_main4.bin` 生成零空洞更名分区表后，`android_ota` 的 `pabld` 会零配置自动将 `xbmeta_a`、`qvmfw_a`、`qvmfw_b` 映射给 `update_engine`。
 
 > [!CAUTION]
 > **未经原厂二进制逆向确认前，严禁在新机型上盲目复用其他机型的 `SPMIDxe`、`PmicDxe` 或 `QcomChargerDxeLA` 补丁偏移；错误的 PMIC / SPMI 寄存器写入或失效的电池温控配置可能导致供电异常、热失控甚至永久损坏设备硬件。**
@@ -92,25 +74,3 @@
 - 目标字段全为 `0x00` 或 `0xFF`（或裁剪空白后为空且区域内仅含 `0x00`/`0xFF`/空白符）返回 `EFI_NOT_FOUND`。
 - 首字节为 `0x00`/`0xFF` 但后续含非空白残余，或存在不可打印 ASCII（`< 0x20` 或 `> 0x7E`）返回 `EFI_COMPROMISED_DATA`。
 - 读取成功返回 `EFI_SUCCESS`。
-
-## 构建与校验命令
-
-构建 `lenovo-tb522`（锁定基线 `ZUXOS_2.0.12.015_ST_260523`）前，需使用统一提取脚本 `scripts/extract_dxe.py` 从对应版本的本地分区读回目录（如 `TB522_Readback_+2`，支持自动匹配 `_a` / `_b` 槽位 `uefi_<slot>.img` 与 `vendor_boot_<slot>.img` 并裁剪分区尾部全零填充）、原厂固件包或最小种子归档严格按配置文件固定偏移提取并修补所需 DXE、`RawFiles` 及 Android 设备树产物，保留在本地未追踪的 `extracted/sm8750/lenovo-tb522/` 目录作为编译中间件：
-
-```powershell
-python scripts\extract_dxe.py --device sm8750/lenovo-tb522 --firmware <path_to_TB522_Readback_or_ZUXOS_2.0.12.015_ST_260523_ROM> --skip-if-cached
-```
-
-```bash
-# 列出当前支持的所有构建目标
-bash scripts/build.sh --list-targets
-
-# 构建联想 TB522FU（或替换为新添加的 <soc>/<device>）
-bash scripts/build.sh --target sm8750/lenovo-tb522 --clean
-```
-
-在 Windows 端运行配置驱动校验：
-
-```powershell
-python scripts\verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
-```

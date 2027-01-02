@@ -1,12 +1,12 @@
-# Xiaomi 13（`xiaomi-fuxi` / SM8550）PABL-FB 适配说明
+# Xiaomi 13（`xiaomi-fuxi` / SM8550）适配记录
 
-[返回 README](../../README.md) | [小米（Xiaomi）设备适配速查](xiaomi.md) | [新设备适配完整指南](new-device-guide.md)
+[返回小米适配情况](../status.md) | [小米厂商通用参考](../../xiaomi.md) | [新设备适配完整指南](../../new-device-guide.md) | [返回 README](../../../../README.md)
 
 `sm8550/xiaomi-fuxi` 是 Xiaomi 13（`fuxi` / 型号 `2211133C`）的声明式适配档案，锁定 HyperOS `OS4.0.3.0.XMCCNXM`（Android 17）作为唯一原厂固件基线。设备配置位于 `config/devices/sm8550/xiaomi-fuxi.json`。
 
 ## 从原厂固件构建
 
-按[构建指南](../build-and-flashing.md)准备 WSL2、隔离 venv 与 LLVM。在仓库根目录执行以下命令，将 `images` 改为原厂包解压后的目录。
+按[构建指南](../../../build-and-flashing.md)准备 WSL2、隔离 venv 与 LLVM。在仓库根目录执行以下命令，将 `images` 改为原厂包解压后的目录。
 
 ```bash
 images=/path/to/OS4.0.3.0.XMCCNXM/images

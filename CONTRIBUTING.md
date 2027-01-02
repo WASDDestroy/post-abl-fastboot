@@ -77,7 +77,7 @@
    - 固件改动：运行 `bash scripts/build.sh --target <soc>/<device> --clean`（首次或改核心配置时）并执行 `python3 scripts/verify_rebuilt_images.py --device-spec <soc>/<device>`，确认输出 `ALL VERIFICATION CHECKS PASSED.`；
    - Android OTA Bridge / WebUI 改动：运行 `bash scripts/build.sh --target ota_module`（或直接运行 `bash android_ota/build_module.sh`），确认所有单测、WebUI i18n 1:1 键校验、防回流检查与零 `system/` 检查全部通过。
 6. **文档与提交历史规范**：
-   - 新增设备时同步更新 [README.md](README.md) 支持设备表与 `docs/adaptation/` 文档；`docs/` 中仅对可能永久损坏设备或导致不可逆变砖的警告使用粗体；
+   - 新增设备时同步更新 `docs/adaptation/<厂商>/status.md` 适配情况表与 `docs/adaptation/<厂商>/<硅片>/<产品代号>.md` 单机型记录；`docs/` 中仅对可能永久损坏设备或导致不可逆变砖的警告使用粗体；
    - 本仓库的整数版本号（`versionCode`）直接来源于线性提交计数（`git rev-list --count HEAD`），**合并 PR 时严禁使用 Squash Merge 或改写主干历史**，请保持清晰、合理的独立提交（Conventional Commits 风格，如 `feat(xiaomi-mayfly): ...`）。
    - **提交身份建议（人类与 AI 编程代理通用）**：提交前请确认本地 `git config user.name` 与 `git config user.email` 已设置为与本人 GitHub 账号绑定的身份（不愿公开真实邮箱时，推荐使用 GitHub 隐私邮箱 `<id>+<username>@users.noreply.github.com` 或 `<username>@users.noreply.github.com`）。在新建的 WSL/容器环境或使用 AI 编程代理自动提交时，请避免留下 `localhost`、`local`、`example.local` 等本地占位邮箱或代理默认名称。由于本仓库合并 PR 时禁止 Squash Merge，占位作者信息会长期保留在主干历史中；若误提交，可在 PR 合并前通过 `git commit --amend --reset-author`（单条提交）或交互式 rebase 修正作者信息后重新推送。
 

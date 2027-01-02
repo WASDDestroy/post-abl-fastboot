@@ -83,13 +83,22 @@
 
 ---
 
-## 4. Pull Request 提交前自检清单
+## 4. Pull Request 模板与提交前自检清单
+
+本仓库在 `.github/PULL_REQUEST_TEMPLATE/` 下提供两套中英双语 PR 模板，创建 PR 时请按变更类型选择对应模板（或在 GitHub PR 对比页 URL 末尾追加 `&template=<文件名>` 并刷新）：
+
+- **新机型适配 / 设备基线迁移与维护**：[`.github/PULL_REQUEST_TEMPLATE/device_adaptation.md`](.github/PULL_REQUEST_TEMPLATE/device_adaptation.md)（`?template=device_adaptation.md`）
+- **通用代码 / 平台 / Android OTA Bridge & WebUI / 脚本 / 文档**：[`.github/PULL_REQUEST_TEMPLATE/general.md`](.github/PULL_REQUEST_TEMPLATE/general.md)（`?template=general.md`）
+
+> **实机启动验证硬性要求**：涉及设备适配或 UEFI 固件启动链路的 PR，**必须**在成功将固件刷入 `boot` 分区（如 `fastboot flash boot` 或 `fastboot flash pabl_fb`）后持久引导进入 PABL-FB 并完成验证。`fastboot boot` 仅用于开发阶段临时调试，**不允许合并仅通过 `fastboot boot` 测试的 PR**。
+
+提交前请完成以下自检：
 
 - [ ] 我已阅读并同意 [LICENSE](LICENSE) 与本文件第 1 节的贡献者许可条款（知悉排除项不在贡献授权范围内）；
 - [ ] 所有新增/修改文本文件均为纯 LF 换行；
 - [ ] 原创代码文件头未误用宽松开源 SPDX 标识符；
 - [ ] 未包含任何特定机型的闭源二进制与原厂提取物（`Binaries/`、`.efi`、`.depex`、面板配置、`logo*.bmp`、`android-*.dtb`、闭源 `DSDT.aml`、`partition_table/*.bin`）、个人设备序列号、原厂读回转储、`extracted/` 本地缓存中间件、跨机型借用的闭源替代组件、专有商业字体位图或不兼容许可证代码；
 - [ ] 若引入新的宽松开源代码，已保留原版权头并更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；
-- [ ] 若为新机型适配，已在声明式设备配置（`config/devices/<soc>/<device>.json`）中锁定单一原厂固件基线版本、输入/DTB 哈希、新增驱动 `dxe_guids`（如有）与补丁后驱动 SHA-256，确认可通过统一脚本 `scripts/extract_dxe.py --device <soc>/<device>` 完成提取校验，并在 `docs/adaptation/` 及 PR 描述中写明对应原厂固件版本与实机验证状态（启动 PABL-FB / Android 引导 / Fastboot / 电量与充电检查 / OTA 兼容性）；
-- [ ] 已运行 `scripts/verify_rebuilt_images.py`（及/或 `android_ota/build_module.sh`）并全部通过；
+- [ ] 若为新机型适配，已在声明式设备配置（`config/devices/<soc>/<device>.json`）中锁定单一原厂固件基线版本、输入/DTB 哈希、新增驱动 `dxe_guids`（如有）与补丁后驱动 SHA-256，确认可通过统一脚本 `scripts/extract_dxe.py --device <soc>/<device>` 完成提取校验，并在 `docs/adaptation/` 及 PR 模板中写明硅片/代号、锁定基线版本、实测可用的 `abl`/`xbl` 对应系统版本与实机验证状态（必须已刷入 `boot` 分区启动 PABL-FB，而非仅 `fastboot boot`）；
+- [ ] 已运行 `scripts/verify_rebuilt_images.py`（及/或 `bash scripts/build.sh --target ota_module`）并全部通过；
 - [ ] （建议）已确认所有提交的 `user.name` / `user.email` 绑定本人 GitHub 账号（可使用 `users.noreply.github.com` 隐私邮箱），无 `localhost`、`local`、`example.local` 等本地占位身份。

@@ -152,7 +152,7 @@ LocateMiscPartitionBlkIo (
 {
   EFI_STATUS        Status;
   PartiSelectFilter HandleFilter;
-  HandleInfo        HandleInfoList[1];
+  HandleInfo        HandleInfoList[2];
   UINT32            MaxHandles;
   UINT32            BlkIOAttrib;
   CHAR16            MiscLabel[] = L"misc";
@@ -171,7 +171,7 @@ LocateMiscPartitionBlkIo (
   MaxHandles = ARRAY_SIZE (HandleInfoList);
 
   Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
-  if (EFI_ERROR (Status) || MaxHandles == 0) {
+  if (Status == EFI_NOT_FOUND || (!EFI_ERROR (Status) && MaxHandles == 0)) {
     BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
                   BLK_IO_SEL_PARTITIONED_GPT |
                   BLK_IO_SEL_MATCH_PARTITION_TYPE_GUID;
@@ -183,6 +183,9 @@ LocateMiscPartitionBlkIo (
 
   if (EFI_ERROR (Status)) {
     return Status;
+  }
+  if (MaxHandles > 1) {
+    return EFI_COMPROMISED_DATA;
   }
   if (MaxHandles == 0 || HandleInfoList[0].BlkIo == NULL ||
       HandleInfoList[0].BlkIo->Media == NULL ||
@@ -318,7 +321,10 @@ WriteMiscCfgAtOffset (
 
   Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
   if (EFI_ERROR (Status)) {
-    ZeroMem (Buf, BlockSize);
+    // Never replace unrelated bytes in this sector after a failed read.
+    FreePool (VerifyBuf);
+    FreePool (Buf);
+    return Status;
   }
   CopyMem (Buf + OffsetInBlock, Cfg, sizeof (*Cfg));
 

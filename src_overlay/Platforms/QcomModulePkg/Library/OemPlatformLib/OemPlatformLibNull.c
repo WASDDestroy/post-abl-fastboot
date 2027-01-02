@@ -192,3 +192,11 @@ OemPlatformGetFastbootHotkey (
 {
   return SCAN_DOWN;
 }
+
+BOOLEAN
+OemPlatformShouldSkipSpssKeyMintShare (
+  VOID
+  )
+{
+  return FALSE;
+}

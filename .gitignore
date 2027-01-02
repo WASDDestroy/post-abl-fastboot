@@ -34,6 +34,8 @@
 /src_overlay/Platforms/KailuaPkg/Device/xiaomi-vermeer/Binaries/
 /src_overlay/Platforms/KailuaPkg/Device/xiaomi-vermeer/DeviceTreeBlob/Android/linux-vermeer.dtb
 /src_overlay/Platforms/KailuaPkg/Device/xiaomi-vermeer/DeviceTreeBlob/Android/android-vermeer.dtb
+/src_overlay/Platforms/KailuaPkg/Device/xiaomi-fuxi/Binaries/
+/src_overlay/Platforms/KailuaPkg/Device/xiaomi-fuxi/DeviceTreeBlob/Android/android-fuxi.dtb
 /src_overlay/Platforms/KailuaPkg/Device/xiaomi-nuwa/Binaries/
 /src_overlay/Platforms/KailuaPkg/Device/xiaomi-nuwa/DeviceTreeBlob/Android/android-nuwa.dtb
 /src_overlay/Platforms/WaipioPkg/Device/xiaomi-mayfly/Binaries/

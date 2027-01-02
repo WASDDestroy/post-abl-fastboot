@@ -2134,11 +2134,87 @@ PackOut:
   fdt_pack (Fdt);
 }
 
+/* A stock DTB ramoops node whose "reg" lies inside a memory region PABL
+ * owns would hand the kernel a window that PABL already used for its own
+ * data. Such nodes must stay disabled on every boot, not only when
+ * record-early-klog is enabled. */
+STATIC BOOLEAN
+StockRamoopsNodeOverlapsPablMemory (IN VOID *Fdt)
+{
+  INT32 ResvOff;
+  INT32 SubOff;
+
+  if (Fdt == NULL) {
+    return FALSE;
+  }
+
+  ResvOff = fdt_path_offset (Fdt, "/reserved-memory");
+  if (ResvOff < 0) {
+    return FALSE;
+  }
+
+  for (SubOff = fdt_first_subnode (Fdt, ResvOff);
+       SubOff >= 0;
+       SubOff = fdt_next_subnode (Fdt, SubOff)) {
+    INT32 RegLen = 0;
+    CONST VOID *RegProp = fdt_getprop (Fdt, SubOff, "reg", &RegLen);
+
+    if (RegProp == NULL || RegLen < 16) {
+      continue;
+    }
+
+    {
+      CONST CHAR8 *Comp;
+      INT32 CompLen = 0;
+      UINT64 RawBase = 0;
+      UINT64 RawSize = 0;
+      UINT64 Base;
+      UINT64 End;
+      ARM_MEMORY_REGION_DESCRIPTOR_EX Region;
+
+      Comp = fdt_getprop (Fdt, SubOff, "compatible", &CompLen);
+      if (Comp == NULL || CompLen < 8 ||
+          CompareMem (Comp, "ramoops", 7) != 0) {
+        continue;
+      }
+
+      CopyMem (&RawBase, RegProp, sizeof (RawBase));
+      CopyMem (&RawSize, (CONST UINT8 *)RegProp + 8, sizeof (RawSize));
+      Base = fdt64_to_cpu (RawBase);
+      End = Base + fdt64_to_cpu (RawSize);
+      if (fdt64_to_cpu (RawSize) == 0 || End <= Base) {
+        continue;
+      }
+
+      if (!EFI_ERROR (LocateMemoryMapAreaByName ("FD Reserved I", &Region)) &&
+          Region.Length > 0 &&
+          Base < (Region.Address + Region.Length) &&
+          End > Region.Address) {
+        return TRUE;
+      }
+    }
+  }
+
+  return FALSE;
+}
+
+/* DisableStockQcomRamoopsNode: "All" (record-early-klog) disables every
+ * ramoops node so the PABL ramoops window is the only console backend;
+ * otherwise only nodes overlapping PABL-owned memory are disabled. */
 STATIC VOID
-DisableStockQcomRamoopsNode (IN VOID *Fdt)
+DisableStockQcomRamoopsNode (
+  IN VOID    *Fdt,
+  IN BOOLEAN All
+  )
 {
   INT32 Ret;
   INT32 NodeOff;
+  INT32 ResvOff;
+  INT32 SubOff;
+  INT32 RamoopsOffs[8];
+  UINTN RamoopsCount = 0;
+  UINTN Idx;
+  ARM_MEMORY_REGION_DESCRIPTOR_EX FdReserved;
 
   if (Fdt == NULL) {
     return;
@@ -2146,17 +2222,85 @@ DisableStockQcomRamoopsNode (IN VOID *Fdt)
 
   Ret = fdt_open_into (Fdt, Fdt, DT_SIZE_2MB);
   if (Ret != 0) {
-    DEBUG ((EFI_D_ERROR, "BootLinux: fdt_open_into for /soc/qcom_ramoops failed: %d\n", Ret));
+    DEBUG ((EFI_D_ERROR, "BootLinux: fdt_open_into for ramoops disable failed: %d\n", Ret));
     return;
   }
 
-  NodeOff = fdt_path_offset (Fdt, "/soc/qcom_ramoops");
-  if (NodeOff >= 0) {
-    Ret = fdt_setprop_string (Fdt, NodeOff, "status", "disabled");
-    if (Ret != 0) {
-      DEBUG ((EFI_D_ERROR, "BootLinux: failed disabling /soc/qcom_ramoops: %d\n", Ret));
-    } else {
-      DEBUG ((EFI_D_WARN, "BootLinux: disabled /soc/qcom_ramoops for early-klog mode\n"));
+  if (All) {
+    NodeOff = fdt_path_offset (Fdt, "/soc/qcom_ramoops");
+    if (NodeOff >= 0) {
+      Ret = fdt_setprop_string (Fdt, NodeOff, "status", "disabled");
+      if (Ret != 0) {
+        DEBUG ((EFI_D_ERROR, "BootLinux: failed disabling /soc/qcom_ramoops: %d\n", Ret));
+      } else {
+        DEBUG ((EFI_D_WARN, "BootLinux: disabled /soc/qcom_ramoops for early-klog mode\n"));
+      }
+    }
+  }
+
+  if (!All &&
+      (EFI_ERROR (LocateMemoryMapAreaByName ("FD Reserved I", &FdReserved)) ||
+       FdReserved.Length == 0)) {
+    fdt_pack (Fdt);
+    return;
+  }
+
+  ResvOff = fdt_path_offset (Fdt, "/reserved-memory");
+  if (ResvOff >= 0) {
+    for (SubOff = fdt_first_subnode (Fdt, ResvOff);
+         SubOff >= 0 && RamoopsCount < ARRAY_SIZE (RamoopsOffs);
+         SubOff = fdt_next_subnode (Fdt, SubOff)) {
+      CONST CHAR8 *Comp;
+      INT32 CompLen = 0;
+      INT32 RegLen = 0;
+      CONST VOID *RegProp;
+      UINT64 RawBase = 0;
+      UINT64 RawSize = 0;
+      UINT64 Base;
+      UINT64 End;
+
+      Comp = fdt_getprop (Fdt, SubOff, "compatible", &CompLen);
+      if (Comp == NULL || CompLen < 8 ||
+          CompareMem (Comp, "ramoops", 7) != 0) {
+        continue;
+      }
+
+      if (!All) {
+        RegProp = fdt_getprop (Fdt, SubOff, "reg", &RegLen);
+        if (RegProp == NULL || RegLen < 16) {
+          continue;
+        }
+        CopyMem (&RawBase, RegProp, sizeof (RawBase));
+        CopyMem (&RawSize, (CONST UINT8 *)RegProp + 8, sizeof (RawSize));
+        Base = fdt64_to_cpu (RawBase);
+        End = Base + fdt64_to_cpu (RawSize);
+        if (fdt64_to_cpu (RawSize) == 0 || End <= Base ||
+            Base >= (FdReserved.Address + FdReserved.Length) ||
+            End <= FdReserved.Address) {
+          continue;
+        }
+      }
+
+      RamoopsOffs[RamoopsCount++] = SubOff;
+    }
+
+    /* Modify from the highest offset down so earlier insertions cannot
+     * invalidate offsets that are still pending. */
+    for (Idx = RamoopsCount; Idx > 0; Idx--) {
+      INT32 Off = RamoopsOffs[Idx - 1];
+      CONST CHAR8 *SubName = fdt_get_name (Fdt, Off, NULL);
+
+      Ret = fdt_setprop_string (Fdt, Off, "status", "disabled");
+      if (Ret != 0) {
+        DEBUG ((EFI_D_ERROR,
+                "BootLinux: failed disabling /reserved-memory/%a: %d\n",
+                SubName != NULL ? SubName : "<noname>", Ret));
+      } else {
+        DEBUG ((EFI_D_WARN,
+                "BootLinux: disabled /reserved-memory/%a (%a)\n",
+                SubName != NULL ? SubName : "<noname>",
+                All ? "early-klog mode" : "overlaps PABL reserved memory"));
+      }
     }
   }
 
@@ -3858,8 +4002,10 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
   }
 
   AddPablRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
-  if (IsRecordEarlyKlogEnabled ()) {
-    DisableStockQcomRamoopsNode ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
+  if (IsRecordEarlyKlogEnabled () ||
+      StockRamoopsNodeOverlapsPablMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr)) {
+    DisableStockQcomRamoopsNode ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr,
+                                 IsRecordEarlyKlogEnabled ());
   }
 
   return EFI_SUCCESS;

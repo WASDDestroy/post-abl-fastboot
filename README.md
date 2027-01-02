@@ -30,6 +30,7 @@
 | [sm8735/xiaomi-yupei](docs/adaptation/yupei.md) | Xiaomi Pad 8 | SM8735P | 实验性本地构建；重构版已验证启动（`#330`），同步上游后的 `#339` / `#341` 仅离线验收 |
 | `sm8475/xiaomi-mayfly` | Xiaomi 12S（mayfly / L3S，非 NO_AVB / AVB2 透传参考实现） | SM8475 | ✅ |
 | `sm8550/xiaomi-vermeer` | Redmi K70（vermeer / 23113RKC6C） | SM8550 | ✅ |
+| `sm8550/xiaomi-fuxi` | Xiaomi 13（fuxi / 2211133C） | SM8550 | ✅ |
 | `sm8550/xiaomi-nuwa` | Xiaomi 13 Pro（nuwa / M2，2210132C / 2210132G） | SM8550 | ✅ |
 
 ✅：完整支持；⌛️：验证中；❌：不支持
@@ -68,7 +69,8 @@
 
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 NO_AVB 分区表重命名布局的完整移植步骤。
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
-- [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Xiaomi 15 Ultra（`xuanyuan`）、Xiaomi MIX Flip 2（`bixi`）、Redmi K90 Ultra（`warsaw`）、Redmi K90（`annibale`）、Xiaomi Pad 8 Pro（`piano`）、Redmi Turbo 4 Pro（`onyx`）、Xiaomi 12S（`mayfly`）、Redmi K70（`vermeer`）与 Xiaomi 13 Pro（`nuwa`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
+- [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Xiaomi 15 Ultra（`xuanyuan`）、Xiaomi MIX Flip 2（`bixi`）、Redmi K90 Ultra（`warsaw`）、Redmi K90（`annibale`）、Xiaomi Pad 8 Pro（`piano`）、Redmi Turbo 4 Pro（`onyx`）、Xiaomi 12S（`mayfly`）、Redmi K70（`vermeer`）、Xiaomi 13（`fuxi`）与 Xiaomi 13 Pro（`nuwa`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
+- [Xiaomi 13 适配说明](docs/adaptation/xiaomi-fuxi.md)：小米 13（`fuxi`）的上游主线重建档案、最小 Post-ABL DXE 补丁原则与实机验证状态。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
 ## 快速开始

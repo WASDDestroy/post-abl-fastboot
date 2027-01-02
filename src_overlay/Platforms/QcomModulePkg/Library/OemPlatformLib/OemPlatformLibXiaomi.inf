@@ -17,5 +17,9 @@
   BaseLib
   BaseMemoryLib
   DebugLib
+  PcdLib
   PrintLib
   PablI18nLib
+
+[FixedPcd]
+  gQcomTokenSpaceGuid.PcdOemXiaomiSkipSpssShare

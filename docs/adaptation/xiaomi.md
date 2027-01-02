@@ -15,6 +15,7 @@
 - Xiaomi MIX Flip 2（`sm8750/xiaomi-bixi`）
 - Xiaomi 12S（`sm8475/xiaomi-mayfly`）
 - Redmi K70（`sm8550/xiaomi-vermeer`）
+- Xiaomi 13（`sm8550/xiaomi-fuxi`）
 - Xiaomi 13 Pro（`sm8550/xiaomi-nuwa`）
 
 的硬件规格、内存窗口、Post-ABL DXE 兼容性补丁细节、OTA 映射与验证清单。
@@ -23,6 +24,7 @@
 
 除平板设备 Xiaomi Pad 8 Pro（`sm8750/xiaomi-piano`，保持默认 `0`）外，以下全部小米手机机型均已启用 `PcdPablTopSafeAreaPx = 120` 顶部安全区（`verify.top_safe_area_px: 120`）以规避居中挖孔摄像头。
 
+- `sm8550/xiaomi-fuxi`（Xiaomi 13 / `fuxi` / 型号 `2211133C`，SM8550 / `KailuaPkg`）。详细说明见 [Xiaomi 13 适配说明](xiaomi-fuxi.md)。
 - `sm8550/xiaomi-nuwa`（Xiaomi 13 Pro / `nuwa` / 内部代号 `M2` / 型号 `2210132C`、`2210132G`，SM8550 / `KailuaPkg`）：
   - 锁定 HyperOS `OS3.0.3.0.WMBCNXM`（Android 16 / bootimage SDK 33）单一原厂固件基线；`uefi.elf`（`dfb74e8e...`）、`vendor_boot.img`（`f624763c...`）与 Android DTB（`Qualcomm Technologies, Inc. Kalama v2 SoC`，`2a1b58d9...`）的 SHA-256 均锁定在 `config/devices/sm8550/xiaomi-nuwa.json`。
   - 已实现：
@@ -416,7 +418,7 @@ Redmi K90 Ultra（`warsaw` / `OS4.0.8.0.XHPCNXM`）实机运行记录：
 
 ## 构建与校验命令
 
-构建 `xiaomi-haotian`（锁定基线 `OS3.0.3.0.WOBCNXM`）、`xiaomi-dada`（锁定基线 `OS4.0.5.0.XOCCNXM`）、`xiaomi-warsaw`（锁定基线 `OS4.0.8.0.XHPCNXM`）、`xiaomi-bixi`（锁定基线 `OS4.0.4.0.XOHCNXM`）、`xiaomi-mayfly`（锁定基线 `FACTORY-MAYFLY-22.06.22_12.0`）、`xiaomi-vermeer`（锁定基线 `OS3.0.308.0.WNKCNXM`）与 `xiaomi-nuwa`（锁定基线 `OS3.0.3.0.WMBCNXM`）前，需使用统一提取脚本 `scripts/extract_dxe.py` 从对应版本的本地原厂 `.tgz` 压缩线刷包、已解压目录或最小种子包严格按配置文件固定偏移提取并修补所需 DXE、`RawFiles` 及 Android 设备树产物（36 字节开源 `ACPI/DSDT.aml` 桩与 72 字节空 Linux FDT 桩已在 `src_overlay/` 中直接提供）。脚本会自动通过 `tar` 流式提前截断读取 `uefi.elf` 与 `vendor_boot.img`（无需解压 10+ GiB 的 `super.img` 与整包文件夹），并将产物保留在本地未追踪的 `extracted/<soc>/<device>/` 目录作为加速编译中间件（传入非基线版本固件包会立即因输入/补丁后 SHA-256 不匹配报错退出）：
+构建 `xiaomi-haotian`（锁定基线 `OS3.0.3.0.WOBCNXM`）、`xiaomi-dada`（锁定基线 `OS4.0.5.0.XOCCNXM`）、`xiaomi-warsaw`（锁定基线 `OS4.0.8.0.XHPCNXM`）、`xiaomi-bixi`（锁定基线 `OS4.0.4.0.XOHCNXM`）、`xiaomi-mayfly`（锁定基线 `FACTORY-MAYFLY-22.06.22_12.0`）、`xiaomi-vermeer`（锁定基线 `OS3.0.308.0.WNKCNXM`）、`xiaomi-fuxi`（锁定基线 `OS4.0.3.0.XMCCNXM`）与 `xiaomi-nuwa`（锁定基线 `OS3.0.3.0.WMBCNXM`）前，需使用统一提取脚本 `scripts/extract_dxe.py` 从对应版本的本地原厂 `.tgz` 压缩线刷包、已解压目录或最小种子包严格按配置文件固定偏移提取并修补所需 DXE、`RawFiles` 及 Android 设备树产物（36 字节开源 `ACPI/DSDT.aml` 桩与 72 字节空 Linux FDT 桩已在 `src_overlay/` 中直接提供）。脚本会自动通过 `tar` 流式提前截断读取 `uefi.elf` 与 `vendor_boot.img`（无需解压 10+ GiB 的 `super.img` 与整包文件夹），并将产物保留在本地未追踪的 `extracted/<soc>/<device>/` 目录作为加速编译中间件（传入非基线版本固件包会立即因输入/补丁后 SHA-256 不匹配报错退出）：
 
 ```powershell
 # 直接传入未解压的原厂 .tgz 线刷包（也兼容传入已解压目录、最小种子包或 --firmware-dir）
@@ -426,6 +428,7 @@ python scripts\extract_dxe.py --device sm8750/xiaomi-warsaw --firmware <path_to_
 python scripts\extract_dxe.py --device sm8750/xiaomi-bixi --firmware <path_to_bixi_images_OS4.0.4.0.XOHCNXM.tgz> --skip-if-cached
 python scripts\extract_dxe.py --device sm8475/xiaomi-mayfly --firmware <path_to_FACTORY-MAYFLY-22.06.22_12.0> --skip-if-cached
 python scripts\extract_dxe.py --device sm8550/xiaomi-vermeer --firmware <path_to_vermeer_images_OS3.0.308.0.WNKCNXM.tgz> --skip-if-cached
+python scripts\extract_dxe.py --device sm8550/xiaomi-fuxi --firmware <path_to_fuxi_images_OS4.0.3.0.XMCCNXM> --skip-if-cached
 python scripts\extract_dxe.py --device sm8550/xiaomi-nuwa --firmware <path_to_nuwa_images_OS3.0.3.0.WMBCNXM.tgz> --skip-if-cached
 
 # 或使用通用归档提取工具单独从 .tgz 中秒级提取所需原始镜像（--print-cmd 可打印原生 tar -xzf 命令）
@@ -456,6 +459,9 @@ bash scripts/build.sh --target sm8475/xiaomi-mayfly
 # Redmi K70 (vermeer)
 bash scripts/build.sh --target sm8550/xiaomi-vermeer
 
+# Xiaomi 13 (fuxi)
+bash scripts/build.sh --target sm8550/xiaomi-fuxi
+
 # Xiaomi 13 Pro (nuwa)
 bash scripts/build.sh --target sm8550/xiaomi-nuwa
 ```
@@ -467,6 +473,7 @@ python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-warsaw
 python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-bixi
 python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 python scripts\verify_rebuilt_images.py --device-spec sm8550/xiaomi-vermeer
+python scripts\verify_rebuilt_images.py --device-spec sm8550/xiaomi-fuxi
 python scripts\verify_rebuilt_images.py --device-spec sm8550/xiaomi-nuwa
 ```
 

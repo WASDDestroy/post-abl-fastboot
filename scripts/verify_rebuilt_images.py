@@ -410,10 +410,19 @@ def verify_universal_core(
 
     overlay_dir, _ = resolve_device_dirs(cfg)
     pcd_inc = overlay_dir / "PcdsFixedAtBuild.dsc.inc"
+    skip_spss_keymint_share = False
     if pcd_inc.is_file():
+        pcd_text = pcd_inc.read_text(encoding="utf-8", errors="ignore")
+        skip_spss_keymint_share = bool(
+            re.search(
+                r"PcdOemXiaomiSkipSpssShare\s*\|\s*(TRUE|1)\b",
+                pcd_text,
+                re.IGNORECASE,
+            )
+        )
         m_ar = re.search(
             r"PcdMipiAutoRefreshRegOffset\s*\|\s*([0-9A-Fa-fxX]+)",
-            pcd_inc.read_text(encoding="utf-8", errors="ignore"),
+            pcd_text,
         )
         if m_ar and int(m_ar.group(1), 0) != 0:
             assert b"SimpleFbDxe: MDSS AutoRefresh" in fb_pe, (
@@ -880,7 +889,6 @@ def verify_universal_core(
             b"NoAVB KeyMint: RotSha256=%a\n\x00",
             b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
             b"NoAVB KeyMint: VBSendMilestone -> %r\n",
-            b"ShareKeyMintInfoWithSPU: ignoring stale SPSS protocol %p (not backed by loaded image)\n",
             b"KeyMasterGetFRSAndUDS: Get FRSAndUDS err",
             b"AVB2 boot blocked: AVB2 Passthrough is OFF",
             b"androidboot.verifiedbootstate=green\x00",
@@ -899,6 +907,15 @@ def verify_universal_core(
             "vbmeta_system_a".encode("utf-16le"),
             b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
         ])
+        if skip_spss_keymint_share:
+            core_ll_strings.append(
+                b"OemXiaomi: skipping unusable SPSS KeyMint share\n"
+            )
+        else:
+            core_ll_strings.append(
+                b"ShareKeyMintInfoWithSPU: ignoring stale SPSS protocol %p "
+                b"(not backed by loaded image)\n"
+            )
         if b"InjectMiProductMountEntries" in ll_pe:
             core_ll_strings.append(b"s1-only(oem-init)\x00")
     else:
@@ -1324,7 +1341,6 @@ def inspect_target_image(img_path: Path, cfg: dict, extract_profile: dict) -> di
         img_path, cfg, pei_pe, fb_pe, ram_pe, smbios_pe, ll_pe, cpudxe_pe, dxe_pe
     )
     verify_oem_capabilities(img_path, cfg, ll_pe)
-
     vcfg = cfg["verify"]
     overlay_dir, dxe_ref_dir = resolve_device_dirs(cfg)
     dxe_catalog = extract_dxe.load_qcom_guid_catalog()

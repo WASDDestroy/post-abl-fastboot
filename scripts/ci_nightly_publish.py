@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Publish or incrementally update the rolling 'nightly' GitHub Pre-release.
+"""Publish a new immutable-tag Nightly GitHub Pre-release with incremental asset carryover.
 
 Behavior:
-  - Preserves existing assets on the 'nightly' Pre-release for untouched devices/components.
-  - Replaces assets only for devices/components rebuilt in the current run:
-    - Uploads newly built files first (--clobber).
-    - Prunes superseded dated PABL-FB_<TAG>_*.img and *_intermediates.zip assets for
-      rebuilt devices (as well as stale assets belonging to deleted device profiles).
+  - Finds the previous Nightly Pre-release (matching '<prefix>-*' or legacy '<prefix>').
+  - Preserves existing assets for untouched devices/components by downloading, SHA-256
+    verifying, and carrying them forward into the new Pre-release.
+  - Replaces assets only for devices/components rebuilt in the current run and drops
+    assets belonging to deleted device profiles.
+  - Creates a brand-new immutable Git tag ('<prefix>-YYYYMMDD-<short_sha>', never
+    force-pushed) and a brand-new GitHub Pre-release so GitHub's published date always
+    reflects the actual build date and local Git pulls never hit tag conflicts.
   - Merges SHA256SUMS.txt and embeds a compact JSON provenance block in the release notes
     so subsequent runs know the exact build date and commit of every live asset.
-  - Updates the rolling 'nightly' Git tag after uploads succeed (never modifies update.json).
+  - After the new Pre-release is published, prunes superseded Nightly Pre-releases (and
+    their remote tags, including the legacy rolling 'nightly' tag) beyond retain_count.
+  - Never modifies update.json.
 """
 
 from __future__ import annotations
@@ -131,6 +136,11 @@ def collect_staged_devices(staged_devices_dir: Path | None) -> dict[str, dict[st
     return devices
 
 
+def is_nightly_tag(tag_name: str, tag_prefix: str) -> bool:
+    prefix = tag_prefix.strip().rstrip("-") or "nightly"
+    return tag_name == prefix or tag_name.startswith(f"{prefix}-")
+
+
 def compute_asset_plan(
     *,
     existing_assets: set[str],
@@ -144,8 +154,8 @@ def compute_asset_plan(
     build_timestamp: str,
     head_sha: str,
     version_name: str,
-) -> tuple[dict[str, Any], list[str], dict[str, str], list[Path]]:
-    """Compute next state, stale assets to delete, merged SHA256SUMS, and upload file list."""
+) -> tuple[dict[str, Any], list[str], list[str], dict[str, str], list[Path]]:
+    """Compute next state, stale assets, preserved carryover assets, merged SHA256SUMS, and upload list."""
     short_sha = head_sha[:7]
     prev_devices = existing_state.get("devices") if isinstance(existing_state.get("devices"), dict) else {}
     prev_ota = existing_state.get("ota_module") if isinstance(existing_state.get("ota_module"), dict) else None
@@ -268,7 +278,8 @@ def compute_asset_plan(
         }
 
     # 6. Merge SHA256SUMS across preserved live assets + newly uploaded assets.
-    live_assets = (existing_assets - stale_set - {"SHA256SUMS.txt"}) | set(new_upload_paths.keys())
+    preserved_assets = sorted((existing_assets - stale_set - {"SHA256SUMS.txt"}) - set(new_upload_paths.keys()))
+    live_assets = set(preserved_assets) | set(new_upload_paths.keys())
     merged_sums: dict[str, str] = {}
     for name in sorted(live_assets):
         if name in new_sums:
@@ -298,7 +309,7 @@ def compute_asset_plan(
         "gpt_tool": next_gpt,
     }
     upload_list = [new_upload_paths[name] for name in sorted(new_upload_paths.keys())]
-    return next_state, stale_assets, merged_sums, upload_list
+    return next_state, stale_assets, preserved_assets, merged_sums, upload_list
 
 
 def format_sha256sums(sums: dict[str, str]) -> str:
@@ -320,19 +331,26 @@ def render_nightly_notes(
     build_timestamp: str,
     version_name: str,
     repo: str,
+    tag_name: str = "",
 ) -> str:
     short_sha = head_sha[:7]
     updated_items = sorted(rebuilt_device_specs) + (["ota_module"] if rebuilt_ota else [])
     lines = [
         "> [!WARNING]",
-        "> Automated rolling **Nightly** pre-release built from `main`. Assets are updated incrementally when their relevant paths change; untouched devices keep their latest verified nightly build. This pre-release does **not** update `main/update.json`.",
+        "> Automated **Nightly** pre-release built from `main` with a unique immutable tag. Only targets whose relevant paths changed are rebuilt; untouched devices carry forward their latest verified nightly build. This pre-release does **not** update `main/update.json`.",
         "",
         f"## Nightly Build ({build_date}, UTC+8)",
         "",
         f"- Version base: `{version_name}`",
-        f"- Latest commit: `{short_sha}` (`{head_sha}`) — {commit_subject}",
-        f"- Trigger reason: `{reason}`",
     ]
+    if tag_name:
+        lines.append(f"- Tag: `{tag_name}`")
+    lines.extend(
+        [
+            f"- Latest commit: `{short_sha}` (`{head_sha}`) — {commit_subject}",
+            f"- Trigger reason: `{reason}`",
+        ]
+    )
     if base_sha and base_sha != head_sha:
         compare_line = f"- Diff range: `{base_sha[:7]}..{short_sha}`"
         if repo:
@@ -398,6 +416,64 @@ def run_cmd(cmd: list[str], *, check: bool = True) -> subprocess.CompletedProces
     return res
 
 
+def list_nightly_releases(repo: str, tag_prefix: str) -> list[dict[str, Any]]:
+    prefix = tag_prefix.strip().rstrip("-") or "nightly"
+    res = run_cmd(
+        [
+            "gh",
+            "release",
+            "list",
+            "--repo",
+            repo,
+            "--limit",
+            "100",
+            "--json",
+            "tagName,isPrerelease,isDraft,publishedAt,createdAt",
+        ],
+        check=False,
+    )
+    items: list[dict[str, Any]] = []
+    if res.returncode == 0 and res.stdout.strip():
+        raw = json.loads(res.stdout)
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                tag = str(entry.get("tagName") or "")
+                if entry.get("isPrerelease") is True and entry.get("isDraft") is not True and is_nightly_tag(tag, prefix):
+                    items.append(entry)
+
+    # Fallback: if legacy '<prefix>' was pushed past the top 100 releases, probe it directly.
+    if not items:
+        legacy = run_cmd(
+            [
+                "gh",
+                "release",
+                "view",
+                prefix,
+                "--repo",
+                repo,
+                "--json",
+                "tagName,isPrerelease,isDraft,publishedAt,createdAt",
+            ],
+            check=False,
+        )
+        if legacy.returncode == 0 and legacy.stdout.strip():
+            entry = json.loads(legacy.stdout)
+            if isinstance(entry, dict) and entry.get("isPrerelease") is True and entry.get("isDraft") is not True:
+                items.append(entry)
+
+    items.sort(
+        key=lambda e: (
+            str(e.get("publishedAt") or e.get("createdAt") or ""),
+            1 if str(e.get("tagName") or "").startswith(f"{prefix}-") else 0,
+            str(e.get("tagName") or ""),
+        ),
+        reverse=True,
+    )
+    return items
+
+
 def query_existing_release(repo: str, tag: str) -> tuple[bool, set[str], str]:
     res = run_cmd(
         ["gh", "release", "view", tag, "--repo", repo, "--json", "tagName,body,assets"],
@@ -434,11 +510,115 @@ def download_existing_sums(repo: str, tag: str, tmp_dir: Path) -> dict[str, str]
     return {}
 
 
+def download_release_assets(repo: str, tag: str, asset_names: list[str], dest_dir: Path) -> None:
+    if not asset_names:
+        return
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "gh",
+        "release",
+        "download",
+        tag,
+        "--repo",
+        repo,
+        "--dir",
+        str(dest_dir),
+        "--clobber",
+    ]
+    for name in asset_names:
+        cmd.extend(["--pattern", name])
+    run_cmd(cmd)
+    missing = [name for name in asset_names if not (dest_dir / name).is_file()]
+    if missing:
+        raise RuntimeError(f"Failed to download preserved asset(s) from '{tag}': {missing}")
+
+
+def choose_immutable_tag(
+    *,
+    repo_root: Path,
+    tag_prefix: str,
+    build_date: str,
+    short_sha: str,
+    run_number: str,
+    known_used_tags: set[str],
+    check_remote: bool,
+) -> str:
+    prefix = tag_prefix.strip().rstrip("-") or "nightly"
+    local_tags: set[str] = set()
+    res = run_cmd(
+        ["git", "-C", str(repo_root), "-c", f"safe.directory={repo_root}", "tag", "--list", f"{prefix}-*"],
+        check=False,
+    )
+    if res.returncode == 0:
+        local_tags = {line.strip() for line in res.stdout.splitlines() if line.strip()}
+
+    taken = local_tags | known_used_tags
+
+    def is_available(candidate: str) -> bool:
+        if candidate in taken:
+            return False
+        if check_remote:
+            rem = run_cmd(
+                [
+                    "git",
+                    "-C",
+                    str(repo_root),
+                    "-c",
+                    f"safe.directory={repo_root}",
+                    "ls-remote",
+                    "--tags",
+                    "origin",
+                    f"refs/tags/{candidate}",
+                ],
+                check=False,
+            )
+            if rem.returncode == 0 and rem.stdout.strip():
+                return False
+        return True
+
+    base = f"{prefix}-{build_date}-{short_sha}"
+    if is_available(base):
+        return base
+
+    run_num = run_number.strip()
+    if run_num:
+        with_run = f"{base}-r{run_num}"
+        if is_available(with_run):
+            return with_run
+        idx = 2
+        while True:
+            cand = f"{with_run}-{idx}"
+            if is_available(cand):
+                return cand
+            idx += 1
+
+    idx = 2
+    while True:
+        cand = f"{base}-{idx}"
+        if is_available(cand):
+            return cand
+        idx += 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Publish or update rolling Nightly Pre-release.")
+    parser = argparse.ArgumentParser(
+        description="Publish a new immutable-tag Nightly Pre-release with incremental asset carryover."
+    )
     parser.add_argument("--repo", required=True, help="GitHub owner/repo")
     parser.add_argument("--sha", required=True, help="Full Git commit SHA being published")
-    parser.add_argument("--tag", default="nightly", help="Rolling pre-release tag (default: nightly)")
+    parser.add_argument(
+        "--tag-prefix",
+        default="nightly",
+        help="Prefix for immutable dated pre-release tags (default: nightly -> nightly-YYYYMMDD-<short_sha>)",
+    )
+    parser.add_argument("--tag", default="", help="Deprecated alias for --tag-prefix")
+    parser.add_argument("--run-number", default="", help="Optional CI run number for same-day same-SHA tie-breaking")
+    parser.add_argument(
+        "--retain-count",
+        type=int,
+        default=1,
+        help="Number of latest Nightly Pre-releases to keep after publishing (default: 1; 0 = keep all dated releases)",
+    )
     parser.add_argument("--build-date", required=True, help="Build date YYYYMMDD (UTC+8)")
     parser.add_argument("--build-timestamp", required=True, help="Build timestamp ISO8601 UTC")
     parser.add_argument("--version-name", required=True, help="Version base string from VERSION")
@@ -452,6 +632,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve()
+    prefix = (args.tag_prefix.strip() or args.tag.strip() or "nightly").rstrip("-")
+    short_sha = args.sha[:7]
     staged_devices_dir = Path(args.staged_devices_dir) if args.staged_devices_dir.strip() else None
     staged_ota_dir = Path(args.staged_ota_dir) if args.staged_ota_dir.strip() else None
 
@@ -477,19 +659,23 @@ def main(argv: list[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="pabl_nightly_pub_") as tmp_str:
         tmp_dir = Path(tmp_str)
-        if args.dry_run:
-            release_exists, existing_assets, existing_body, existing_sums = False, set(), "", {}
-        else:
-            release_exists, existing_assets, existing_body = query_existing_release(args.repo, args.tag)
-            existing_sums = (
-                download_existing_sums(args.repo, args.tag, tmp_dir / "existing")
-                if release_exists and "SHA256SUMS.txt" in existing_assets
-                else {}
-            )
+        prior_releases: list[dict[str, Any]] = []
+        prev_release_tag = ""
+        existing_assets: set[str] = set()
+        existing_body = ""
+        existing_sums: dict[str, str] = {}
+
+        if not args.dry_run:
+            prior_releases = list_nightly_releases(args.repo, prefix)
+            if prior_releases:
+                prev_release_tag = str(prior_releases[0].get("tagName") or "")
+                _, existing_assets, existing_body = query_existing_release(args.repo, prev_release_tag)
+                if "SHA256SUMS.txt" in existing_assets:
+                    existing_sums = download_existing_sums(args.repo, prev_release_tag, tmp_dir / "existing")
 
         existing_state = extract_state_from_body(existing_body)
 
-        # Include gpt_tool.py whenever firmware was rebuilt or the release does not yet have it.
+        # Include gpt_tool.py whenever firmware was rebuilt or the previous release did not have it.
         rebuilt_gpt_path: Path | None = None
         if rebuilt_devices or "gpt_tool.py" not in existing_assets:
             for dev in rebuilt_devices.values():
@@ -501,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
                 if fallback_gpt.is_file():
                     rebuilt_gpt_path = fallback_gpt
 
-        next_state, stale_assets, merged_sums, upload_list = compute_asset_plan(
+        next_state, stale_assets, preserved_assets, merged_sums, upload_list = compute_asset_plan(
             existing_assets=existing_assets,
             existing_state=existing_state,
             existing_sums=existing_sums,
@@ -515,7 +701,27 @@ def main(argv: list[str] | None = None) -> int:
             version_name=args.version_name,
         )
 
-        # Stage all files to upload into a single clean directory so asset basenames are exact.
+        # Determine a strictly unused, immutable tag name.
+        known_used_tags: set[str] = {
+            str(r.get("tagName") or "") for r in prior_releases if r.get("tagName")
+        }
+        prev_used = existing_state.get("used_tags")
+        if isinstance(prev_used, list):
+            known_used_tags.update(str(t) for t in prev_used if isinstance(t, str) and t)
+        if isinstance(existing_state.get("tag"), str) and existing_state["tag"]:
+            known_used_tags.add(existing_state["tag"])
+
+        new_tag = choose_immutable_tag(
+            repo_root=repo_root,
+            tag_prefix=prefix,
+            build_date=args.build_date,
+            short_sha=short_sha,
+            run_number=args.run_number,
+            known_used_tags=known_used_tags,
+            check_remote=not args.dry_run,
+        )
+
+        # Stage newly built files into a clean upload directory so asset basenames are exact.
         stage_dir = tmp_dir / "upload"
         stage_dir.mkdir(parents=True, exist_ok=True)
         staged_files: list[Path] = []
@@ -523,6 +729,35 @@ def main(argv: list[str] | None = None) -> int:
             dst = stage_dir / src.name
             shutil.copy2(src, dst)
             staged_files.append(dst)
+
+        # Carry forward untouched assets from the previous Nightly Pre-release into the new one.
+        if prev_release_tag and preserved_assets and not args.dry_run:
+            preserved_dir = tmp_dir / "preserved"
+            download_release_assets(args.repo, prev_release_tag, preserved_assets, preserved_dir)
+            for name in preserved_assets:
+                src = preserved_dir / name
+                actual_sha = sha256_file(src)
+                expected_sha = merged_sums.get(name, "")
+                if expected_sha and expected_sha != actual_sha:
+                    raise RuntimeError(
+                        f"SHA-256 mismatch for preserved asset '{name}' from '{prev_release_tag}': "
+                        f"expected {expected_sha}, got {actual_sha}"
+                    )
+                if not expected_sha:
+                    merged_sums[name] = actual_sha
+                dst = stage_dir / name
+                shutil.copy2(src, dst)
+                staged_files.append(dst)
+
+        staged_files.sort(key=lambda p: p.name)
+
+        # Keep bounded same-day tag history in state so deleted same-day tags are never recreated.
+        today_prefix = f"{prefix}-{args.build_date}-"
+        recent_used = sorted(
+            {t for t in known_used_tags if t.startswith(today_prefix)} | {new_tag}
+        )[-20:]
+        next_state["tag"] = new_tag
+        next_state["used_tags"] = recent_used
 
         sums_path = stage_dir / "SHA256SUMS.txt"
         sums_path.write_bytes(format_sha256sums(merged_sums).encode("utf-8"))
@@ -540,58 +775,60 @@ def main(argv: list[str] | None = None) -> int:
             build_timestamp=args.build_timestamp,
             version_name=args.version_name,
             repo=args.repo,
+            tag_name=new_tag,
         )
         notes_path = tmp_dir / "nightly_notes.md"
         notes_path.write_bytes(notes_text.encode("utf-8"))
         if args.notes_out:
             Path(args.notes_out).write_bytes(notes_text.encode("utf-8"))
 
-        print(f"Nightly release exists: {release_exists}")
-        print(f"Files to upload ({len(staged_files)} + SHA256SUMS.txt): {[p.name for p in staged_files]}")
-        print(f"Stale assets to prune ({len(stale_assets)}): {stale_assets}")
+        print(f"Previous Nightly release: {prev_release_tag or '<none>'}")
+        print(f"New immutable Nightly tag: {new_tag}")
+        print(f"Newly rebuilt files ({len(upload_list)}): {[p.name for p in upload_list]}")
+        print(f"Preserved carryover assets ({len(preserved_assets)}): {preserved_assets}")
+        print(f"Superseded/dropped assets ({len(stale_assets)}): {stale_assets}")
 
         if args.dry_run:
-            print("[dry-run] Skipping Git tag update and GitHub Release API calls.")
+            print("[dry-run] Skipping Git tag push, GitHub Release creation, and old release pruning.")
             return 0
 
         title = f"Nightly ({args.build_date})"
-        short_sha = args.sha[:7]
 
-        def push_nightly_tag() -> None:
-            run_cmd(["git", "-C", str(repo_root), "config", "user.name", "github-actions[bot]"])
-            run_cmd(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "config",
-                    "user.email",
-                    "41898282+github-actions[bot]@users.noreply.github.com",
-                ]
-            )
-            run_cmd(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "tag",
-                    "-fa",
-                    args.tag,
-                    "-m",
-                    f"Nightly build {args.build_date} ({short_sha})",
-                    args.sha,
-                ]
-            )
-            run_cmd(["git", "-C", str(repo_root), "push", "-f", "origin", f"refs/tags/{args.tag}"])
+        # 1. Push brand-new immutable annotated tag (never force-push).
+        run_cmd(["git", "-C", str(repo_root), "config", "user.name", "github-actions[bot]"])
+        run_cmd(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "config",
+                "user.email",
+                "41898282+github-actions[bot]@users.noreply.github.com",
+            ]
+        )
+        run_cmd(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "tag",
+                "-a",
+                new_tag,
+                "-m",
+                f"Nightly build {args.build_date} ({short_sha})",
+                args.sha,
+            ]
+        )
+        run_cmd(["git", "-C", str(repo_root), "push", "origin", f"refs/tags/{new_tag}"])
 
-        if not release_exists:
-            push_nightly_tag()
+        # 2. Create brand-new GitHub Pre-release so publishedAt always matches the actual publish time.
+        try:
             run_cmd(
                 [
                     "gh",
                     "release",
                     "create",
-                    args.tag,
+                    new_tag,
                     "--repo",
                     args.repo,
                     "--prerelease",
@@ -605,67 +842,45 @@ def main(argv: list[str] | None = None) -> int:
                     str(sums_path),
                 ]
             )
-        else:
-            # 1. Upload new assets first so there is no gap with missing downloads.
-            if staged_files:
-                run_cmd(
-                    [
-                        "gh",
-                        "release",
-                        "upload",
-                        args.tag,
-                        "--repo",
-                        args.repo,
-                        "--clobber",
-                        *[str(p) for p in staged_files],
-                    ]
-                )
-            # 2. Delete superseded dated assets for rebuilt or deleted devices.
-            for old_name in stale_assets:
-                run_cmd(
-                    [
-                        "gh",
-                        "release",
-                        "delete-asset",
-                        args.tag,
-                        old_name,
-                        "--repo",
-                        args.repo,
-                        "--yes",
-                    ]
-                )
-            # 3. Upload merged SHA256SUMS.txt and update release notes/title.
-            run_cmd(
-                [
-                    "gh",
-                    "release",
-                    "upload",
-                    args.tag,
-                    "--repo",
-                    args.repo,
-                    "--clobber",
-                    str(sums_path),
-                ]
-            )
-            run_cmd(
-                [
-                    "gh",
-                    "release",
-                    "edit",
-                    args.tag,
-                    "--repo",
-                    args.repo,
-                    "--prerelease",
-                    "--title",
-                    title,
-                    "--notes-file",
-                    str(notes_path),
-                ]
-            )
-            # 4. Advance the rolling nightly tag only after all release mutations succeeded.
-            push_nightly_tag()
+        except Exception:
+            # Roll back partial release and unreferenced remote tag so the next run retries cleanly.
+            run_cmd(["gh", "release", "delete", new_tag, "--repo", args.repo, "--yes"], check=False)
+            run_cmd(["git", "-C", str(repo_root), "push", "origin", f":refs/tags/{new_tag}"], check=False)
+            raise
 
-        print(f"Successfully published rolling Nightly Pre-release '{args.tag}' at {short_sha}.")
+        # 3. Prune superseded Nightly Pre-releases (and remote tags) only after the new release succeeded.
+        retain_count = max(0, int(args.retain_count))
+        prune_tags: list[str] = []
+        if retain_count > 0:
+            ordered_tags = [new_tag] + [
+                str(r["tagName"]) for r in prior_releases if str(r.get("tagName") or "") != new_tag
+            ]
+            keep_set = set(ordered_tags[:retain_count])
+            for old_tag in ordered_tags[retain_count:]:
+                if old_tag != new_tag and old_tag not in prune_tags:
+                    prune_tags.append(old_tag)
+            # Always retire the legacy rolling tag (e.g. 'nightly') once replaced by an immutable tag.
+            if prefix in keep_set and prefix != new_tag and prefix not in prune_tags:
+                prune_tags.append(prefix)
+        else:
+            for r in prior_releases:
+                old_tag = str(r.get("tagName") or "")
+                if old_tag == prefix and old_tag != new_tag and old_tag not in prune_tags:
+                    prune_tags.append(old_tag)
+
+        for old_tag in prune_tags:
+            print(f"Pruning superseded Nightly Pre-release and remote tag '{old_tag}'...")
+            res = run_cmd(
+                ["gh", "release", "delete", old_tag, "--repo", args.repo, "--yes", "--cleanup-tag"],
+                check=False,
+            )
+            if res.returncode != 0:
+                print(
+                    f"WARN: Failed to delete superseded release '{old_tag}': {res.stderr.strip()}",
+                    file=sys.stderr,
+                )
+
+        print(f"Successfully published Nightly Pre-release '{new_tag}' at {short_sha}.")
     return 0
 
 

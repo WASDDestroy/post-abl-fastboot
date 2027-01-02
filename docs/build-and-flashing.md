@@ -11,7 +11,7 @@
 ├── .github/workflows/
 │   ├── build-firmware.yml # 独立固件构建工作流（支持手动指定机型与 workflow_call 复用，不连带构建 OTA 模块）
 │   ├── build-ota.yml      # 独立 Android OTA Bridge 模块构建与宿主单测工作流（支持手动触发与 workflow_call 复用）
-│   ├── nightly.yml        # UTC+8 00:00 定时增量 Nightly 调度与滚动 nightly Pre-release 发布工作流
+│   ├── nightly.yml        # UTC+8 00:00 定时增量 Nightly 调度与不可变标签 Pre-release 发布工作流
 │   └── release.yml        # 统一正式发布编排工作流（并行复用固件与 OTA 工作流，打 Tag、发 Draft Release 并同步 update.json）
 ├── config/devices/
 │   ├── qcom_dxe_guids.json       # 跨机型共享的高通闭源 DXE 驱动目录名与 FILE_GUID 注册表
@@ -34,7 +34,7 @@
 │   ├── generate_update_json.py   # 读取 VERSION、提交计数与镜像 SHA-256 生成 update.json
 │   ├── package_release.py        # 按设备配置整理 dist 发布目录并打包 _intermediates.zip
 │   ├── ci_plan.py                # CI 矩阵解析与 Nightly 路径变更分类器（区分单设备、平台/SoC 共享、全量固件与 OTA 模块）
-│   ├── ci_nightly_publish.py     # 滚动 nightly Pre-release 增量发布助手（保留未变更机型资产、清理旧日期产物并合并 SHA256SUMS.txt）
+│   ├── ci_nightly_publish.py     # Nightly Pre-release 发布助手（创建不可变 nightly-YYYYMMDD-<sha> 标签与新 Pre-release，沿用未变更机型资产、合并 SHA256SUMS.txt 并清理旧 Nightly）
 │   ├── gpt_tool.py               # LUN4 GPT4 解析、CRC32 校验修复、差异比对与零空洞更名（noavb-rename / restore）工具
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
 │   ├── verify_rebuilt_images.py  # 按设备配置驱动的多维度校验脚本（Core + OEM 能力矩阵 + 硬件补丁）
@@ -225,17 +225,17 @@ GitHub Actions 流水线拆分为四个职责清晰的工作流，并通过 `wor
 
 - [.github/workflows/build-firmware.yml](../.github/workflows/build-firmware.yml)（固件纯构建）：支持手动触发（`workflow_dispatch`）与复用调用（`workflow_call`），按 `devices`（逗号分隔的 `<soc>/<device>`）或 `include_all_devices` 解析目标矩阵，完成干净编译、多维度校验与产物归档，不再连带触发 Android OTA Bridge 模块构建。
 - [.github/workflows/build-ota.yml](../.github/workflows/build-ota.yml)（OTA 模块纯构建）：独立负责 Android OTA Bridge（`pabl_ota_bridge.zip`）的 WebUI 打包、NDK r29 交叉编译与宿主单元测试，支持手动单独运行及供 `release.yml` / `nightly.yml` 复用。
-- [.github/workflows/nightly.yml](../.github/workflows/nightly.yml)（Nightly 按需构建与滚动 Pre-release）：于每日 `UTC+8 00:00`（`cron: "0 16 * * *"`）自动触发，亦支持手动触发（含 `force_build_all`、`dry_run` 与 `base_sha` 覆盖）。由 `scripts/ci_plan.py nightly` 以滚动 `nightly` 标签指向的提交作为基线执行 `git diff --no-renames`：
+- [.github/workflows/nightly.yml](../.github/workflows/nightly.yml)（Nightly 按需构建与不可变标签 Pre-release）：于每日 `UTC+8 00:00`（`cron: "0 16 * * *"`）自动触发，亦支持手动触发（含 `force_build_all`、`dry_run` 与 `base_sha` 覆盖）。由 `scripts/ci_plan.py nightly` 以最新 `nightly-*` 标签（首次迁移时自动回退至旧 `nightly` 标签）指向的提交作为基线执行 `git diff --no-renames`：
   - 新增或修改单个设备适配（`config/devices/<soc>/<device>.json`、`src_overlay/Platforms/<Pkg>/Device/<device>/**`）：仅构建受影响的对应机型。
   - 修改单个平台包、硅片或打包配置（如 `src_overlay/Platforms/WaipioPkg/**`、`src_overlay/Silicon/QC/Sm8450/**`、`src_overlay/build_cfg/sm8750.json`）：按设备 JSON 中的 `package` / `silicon` / `soc` 精准匹配受影响机型。
   - 修改全局固件共享层（`AndromedaPkg`、`QcomModulePkg`、`qcom_dxe_guids.json`、固件构建/校验/代码生成脚本、`VERSION` 等）：构建全部已配置机型。
   - 修改 OTA 模块路径（`android_ota/**`、`.github/workflows/build-ota.yml`）或固件与 OTA 跨界共享依赖（`NoAvbStockVbhRecord.c`、`QcomModulePkg/Include/**`、`gen_noavb_vbh_header.py`、`scripts/build.sh`、`VERSION`、`LICENSE`、`THIRD_PARTY_NOTICES.md`）：构建 OTA 模块（跨界文件同时触发全量固件）。
-  - 仓库变量 `NIGHTLY_ALWAYS_BUILD_ALL` 为真（`true` / `1` / `yes` / `on`，不区分大小写）或首次运行尚无 `nightly` 基线标签（或基线不可达）时：总是构建全部已配置机型与 OTA 模块。
+  - 仓库变量 `NIGHTLY_ALWAYS_BUILD_ALL` 为真（`true` / `1` / `yes` / `on`，不区分大小写）或首次运行尚无 Nightly 基线标签（或基线不可达）时：总是构建全部已配置机型与 OTA 模块。
   - 若无相关变更（例如仅修改文档或 `update.json`）且未启用强制全量：跳过所有构建与发布步骤并正常结束。
-  - 构建成功后由 `scripts/ci_nightly_publish.py` 增量更新固定的 `nightly` Pre-release（保留未变更机型的上次产物，仅上传本次新产物、清理被替代的旧日期镜像与归档、合并更新 `SHA256SUMS.txt` 与说明表，并在上传成功后推进 `nightly` 标签；始终不修改 `main/update.json`）。
-- [.github/workflows/release.yml](../.github/workflows/release.yml)（统一正式 Draft Release 编排）：手动触发后统一生成构建时间戳，并行调用 `build-firmware.yml`（支持手动指定 `devices` 与 `include_all_devices`）与 `build-ota.yml`，全部通过后创建/复用 Git Tag（计算变更记录与贡献者时自动排除 `nightly` 标签）、汇总多设备产物与 `pabl_ota_bridge.zip` 生成 `update.json`、发布 Draft Release，并按 `sync_update_json` 选项将 `update.json` 同步回 `main`。
+  - 构建成功后由 `scripts/ci_nightly_publish.py` 为本次运行创建全新的不可变标签 `nightly-YYYYMMDD-<short_sha>`（同日同提交重跑时自动追加 `-r<run_number>`，永不强推覆盖已有标签）与全新的 GitHub Pre-release（使发布时间始终跟随实际构建日期）；未变更机型的上次 Nightly 产物会经 SHA-256 校验后自动沿用至新 Pre-release，并与本次新产物合并生成 `SHA256SUMS.txt` 与说明表。新 Pre-release 发布成功后，再按仓库变量 `NIGHTLY_RETAIN_COUNT`（默认 `1`）清理被替代的旧 Nightly Pre-release 及远端旧标签（并自动退役历史遗留的 `nightly` 标签）；始终不修改 `main/update.json`。
+- [.github/workflows/release.yml](../.github/workflows/release.yml)（统一正式 Draft Release 编排）：手动触发后统一生成构建时间戳，并行调用 `build-firmware.yml`（支持手动指定 `devices` 与 `include_all_devices`）与 `build-ota.yml`，全部通过后创建/复用 Git Tag（计算变更记录与贡献者时自动排除 `nightly` 与 `nightly-*` 标签）、汇总多设备产物与 `pabl_ota_bridge.zip` 生成 `update.json`、发布 Draft Release，并按 `sync_update_json` 选项将 `update.json` 同步回 `main`。
 - `mu_aloha_platforms` 与关键子模块缓存：`build-firmware.yml` 的 `prepare` 在 `has_targets=true` 时通过 `actions/cache/restore@v4`（`lookup-only: true`）检查键为 `mu-aloha-submods-<MU_ALOHA_COMMIT>-<hash(scripts/init_mu_submodules.sh)>` 的只读开源缓存；仅在未命中时运行 `scripts/init_mu_submodules.sh` 对 9 个顶层子模块与 6 个 `MU_BASECORE` 一级子模块执行非递归 `--depth 1` 浅克隆并提前 `save`（不含 `stuart_update` 的 `CryptoPkg/Binaries`、`Build/`、`src_overlay/` 及私有固件种子），各并行 `build` 矩阵 job 仅执行 `actions/cache/restore@v4` 复原该干净树并直接跳过 `stuart --setup`。
 - 闭源固件种子拉取：已移除仓库内闭源 `Binaries/` 追踪并声明 `firmware_extract` 的机型，会在固件 `build` 矩阵中通过 Actions Secret `FW_SEED_GH_TOKEN`（仅对私有种子仓库具备 `Contents: Read-only` 权限的 Fine-grained PAT）从私有种子仓库 Release（可通过 Repository Variables `FW_SEED_REPO` 与 `FW_SEED_TAG` 覆盖，默认 `<owner>/post-abl-fastboot-seeds` 与 `seeds-v1`；可选通过 `FW_SEED_PASSPHRASE` 解密 `.enc` 种子包）下载通过 `scripts/extract_dxe.py --export-seed` 导出的最小未打补丁种子归档（`seed_asset`），并在临时目录完成 SHA-256 强校验与补丁提取后立即销毁种子副本，不写入 `actions/cache`；未配置 `FW_SEED_GH_TOKEN` 的外部 Fork 在非严格模式（未显式指定 `devices` 且非 `release.yml`）下会自动跳过需种子的固件矩阵。
 - 本地种子生成与发布助手：维护人员可使用 `scripts/publish_seed.py --device <soc>/<device> --firmware <本地线刷包/目录或远程 OTA payload URL>` 串联导出、临时目录回验、`gh release upload --clobber` 上传、LF 规范化更新 `SHA256SUMS.txt`、远端资产复核与可选 `--trigger-build` 触发单机型云端固件构建（`build-firmware.yml`）。脚本仅复用本机已登录的 `gh` CLI 会话（不接受也不保存任何 token），默认从 `origin` 推导 `<owner>/post-abl-fastboot-seeds@seeds-v1`，支持 `--dry-run` 预演、`--encrypt`（经 `FW_SEED_PASSPHRASE` 或交互输入加密）与退出自动清理临时文件。
-- 若在 `main` 分支触发 `release.yml` 并启用 `sync_update_json`，或运行 `nightly.yml` 更新滚动 `nightly` 标签，需提前在仓库 Settings -> Actions -> General 中允许工作流写入仓库内容、创建 Tag 与 Release，且分支保护未拦截 `github-actions[bot]`。
+- 若在 `main` 分支触发 `release.yml` 并启用 `sync_update_json`，或运行 `nightly.yml` 发布 `nightly-*` 标签与 Pre-release，需提前在仓库 Settings -> Actions -> General 中允许工作流写入仓库内容、创建 Tag 与 Release，且分支保护未拦截 `github-actions[bot]`。
 - 版本更新日志约定（`docs/changelog/<tag>.md`）：触发 `release.yml` 且手动填写 `tag_name`（不含 `/`）时，若仓库中存在同名文件 `docs/changelog/<tag>.md`，`draft-release` 会将其内容置于 Draft Release 正文顶部（位于 `Automated CI Build` 元数据与 SHA-256 之前），并通过 `--changelog-url` 将 `update.json` 顶层 `changelog` 指向 `https://raw.githubusercontent.com/<repo>/<tag>/docs/changelog/<tag>.md`（供 KernelSU / APatch 管理器拉取纯 Markdown）；使用自动生成 tag（`vYYYY.MM.DD-<short_sha>`）或文件不存在时跳过注入，顶层 `changelog` 回退到 `main/README.md`。`pabl_fb.changelog` 与 `devices.<spec>.changelog` 始终保持指向对应的 GitHub Release 页面。触发带手动 `tag_name` 的 `release.yml` 前需先将该 changelog 文件提交并推送到目标分支。

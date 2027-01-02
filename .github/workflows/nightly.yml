@@ -17,7 +17,7 @@ on:
         required: false
         default: false
       base_sha:
-        description: "Optional Git commit SHA override for diff baseline (blank = refs/tags/nightly)"
+        description: "Optional Git commit SHA override for diff baseline (blank = latest nightly-* tag or legacy nightly tag)"
         type: string
         required: false
         default: ""
@@ -42,6 +42,7 @@ jobs:
       should_publish: ${{ steps.plan.outputs.should_publish }}
       reason: ${{ steps.plan.outputs.reason }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
+      base_tag: ${{ steps.plan.outputs.base_tag }}
       head_sha: ${{ steps.plan.outputs.head_sha }}
       build_date: ${{ steps.plan.outputs.build_date }}
       build_timestamp: ${{ steps.plan.outputs.build_timestamp }}
@@ -69,7 +70,7 @@ jobs:
           python3 scripts/ci_plan.py nightly \
             --head-sha "${GITHUB_SHA}" \
             --base-sha "${BASE_SHA_INPUT}" \
-            --nightly-tag "nightly" \
+            --nightly-tag-prefix "nightly" \
             --always-build-all "${ALWAYS_BUILD_ALL:-false}" \
             --force-build-all "${FORCE_BUILD_ALL:-false}" \
             --dry-run "${DRY_RUN:-false}" \
@@ -106,7 +107,7 @@ jobs:
       retention_days: 14
 
   publish-nightly:
-    name: Update Rolling Nightly Pre-release
+    name: Publish Nightly Pre-release
     needs: [plan, firmware, ota-module]
     if: >-
       always() &&
@@ -139,16 +140,19 @@ jobs:
           name: pabl-ota-nightly-${{ github.sha }}
           path: staged_ota
 
-      - name: Publish rolling Nightly Pre-release
+      - name: Publish Nightly Pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          NIGHTLY_RETAIN_COUNT: ${{ vars.NIGHTLY_RETAIN_COUNT }}
         run: |
           set -euo pipefail
           CMD=(
             python3 scripts/ci_nightly_publish.py
             --repo "${GITHUB_REPOSITORY}"
             --sha "${GITHUB_SHA}"
-            --tag "nightly"
+            --tag-prefix "nightly"
+            --run-number "${GITHUB_RUN_NUMBER}"
+            --retain-count "${NIGHTLY_RETAIN_COUNT:-1}"
             --build-date "${{ needs.plan.outputs.build_date }}"
             --build-timestamp "${{ needs.plan.outputs.build_timestamp }}"
             --version-name "${{ needs.plan.outputs.version_name }}"

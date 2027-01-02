@@ -2,6 +2,7 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/OemPlatformLib.h>
+#include <Library/PcdLib.h>
 #include <Library/PablI18n.h>
 #include <Library/PrintLib.h>
 #include <Protocol/SimpleTextIn.h>
@@ -279,4 +280,21 @@ OemPlatformGetFastbootHotkey (
           "OemXiaomi: PABL fastboot hotkey = VolUp+VolDown (SCAN_ESC=0x%x)\n",
           SCAN_ESC));
   return SCAN_ESC;
+}
+
+BOOLEAN
+OemPlatformShouldSkipSpssKeyMintShare (
+  VOID
+  )
+{
+  if (!FixedPcdGetBool (PcdOemXiaomiSkipSpssShare)) {
+    return FALSE;
+  }
+  /* Some Xiaomi firmware does not expose a usable SPSS protocol
+     function table. KeyMint RoT/BootState/VBH are provisioned before
+     this optional share, so skip it when the device PCD enables this
+     compatibility path. */
+  DEBUG ((EFI_D_ERROR,
+          "OemXiaomi: skipping unusable SPSS KeyMint share\n"));
+  return TRUE;
 }

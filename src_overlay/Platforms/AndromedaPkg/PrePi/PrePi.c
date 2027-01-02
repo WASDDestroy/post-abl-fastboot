@@ -39,6 +39,21 @@
 #define IS_XIP()  (((UINT64)FixedPcdGet64 (PcdFdBaseAddress) > mSystemMemoryEnd) ||\
                   ((FixedPcdGet64 (PcdFdBaseAddress) + FixedPcdGet32 (PcdFdSize)) <= FixedPcdGet64 (PcdSystemMemoryBase)))
 
+STATIC
+VOID
+PrePiScreenMark (
+  IN CONST CHAR8  *Msg
+  )
+{
+  UINTN Len;
+  if (!FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
+    return;
+  }
+  for (Len = 0; Msg[Len] != '\0'; Len++) {
+  }
+  SerialPortWrite ((UINT8 *)Msg, Len);
+}
+
 UINT64  mSystemMemoryEnd = FixedPcdGet64 (PcdSystemMemoryBase) +
                            FixedPcdGet64 (PcdSystemMemorySize) - 1;
 
@@ -202,12 +217,14 @@ PrePiMain (
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: enter MemoryPeim (base=0x%lx size=0x%lx)\n", (UINT64)UefiMemoryBase, (UINT64)UefiMemorySize));
   }
+  PrePiScreenMark ("PrePi: before MemoryPeim\r\n");
   Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
   ASSERT_EFI_ERROR (Status);
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: MemoryPeim OK\n"));
   }
 
+  PrePiScreenMark ("PrePi: MemoryPeim OK\r\n");
   BuildGuidDataHob (&gPablAblFdtHobGuid, &AblFdtAddr, sizeof (AblFdtAddr));
 
   BuildStackHob (StacksBase, StacksSize);
@@ -244,8 +261,15 @@ PrePiMain (
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: enter PlatformPeim\n"));
   }
+  PrePiScreenMark ("PrePi: before PlatformPeim\r\n");
   Status = PlatformPeim ();
-  ASSERT_EFI_ERROR (Status);
+  if (EFI_ERROR (Status)) {
+    PrePiScreenMark ("PrePi: PlatformPeim FAILED\r\n");
+    DEBUG ((EFI_D_ERROR, "PlatformPeim failed: %r\n", Status));
+    CpuDeadLoop ();
+    return;
+  }
+  PrePiScreenMark ("PrePi: PlatformPeim OK\r\n");
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: PlatformPeim OK\n"));
   }

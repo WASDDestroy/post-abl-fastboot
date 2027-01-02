@@ -165,4 +165,9 @@ OemPlatformGetFastbootHotkey (
   VOID
   );
 
+BOOLEAN
+OemPlatformShouldSkipSpssKeyMintShare (
+  VOID
+  );
+
 #endif /* __OEM_PLATFORM_LIB_H__ */

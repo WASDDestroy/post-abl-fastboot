@@ -1,0 +1,334 @@
+{
+  "soc": "sm8550",
+  "silicon": "Sm8550",
+  "device": "xiaomi-fuxi",
+  "product_tag": "FUXI",
+  "aliases": [
+    "fuxi",
+    "2211133C",
+    "Xiaomi 13",
+    "xiaomi-fuxi"
+  ],
+  "build_policy": {
+    "verify_hook": "verify.py"
+  },
+  "package": "KailuaPkg",
+  "platform_build_script": "Platforms/KailuaPkg/PlatformBuildNoSb.py",
+  "fd_filename": "SM8550_EFI.fd",
+  "silicon_seed_from": "git_checkout",
+  "extra_submodules": [
+    "Platforms/SurfaceDuoACPI"
+  ],
+  "bootshim": {
+    "mode": "default",
+    "uefi_base": "0xC7CC0000",
+    "uefi_size": "0x00400000",
+    "custom_src": null
+  },
+  "bootimg": {
+    "header_version": 4,
+    "pagesize": 4096,
+    "os_version": "0.0.0",
+    "os_patch_level": "0",
+    "payload_mode": "postbuild_bootpayload",
+    "append_dtb": null,
+    "output_image_name": "uefi_fuxi_nosb_v4.img",
+    "intermediate_fd_name": "SM8550_EFI_FUXI_NOSB.fd",
+    "intermediate_dtb": {
+      "src": "Platforms/KailuaPkg/Device/xiaomi-fuxi/DeviceTreeBlob/Android/android-fuxi.dtb",
+      "dst": "fuxi_sm8550.dtb"
+    }
+  },
+  "oem_profile": {
+    "library": "xiaomi",
+    "has_oemowninfo": false,
+    "has_rpmb_region": false,
+    "has_boardid_dxe": false,
+    "has_bl_unlock_sn": false,
+    "wifi_only_no_imei": false,
+    "has_xiaomi_miproduct_noavb_patch": true,
+    "fastboot_hotkey": "vol_up_down",
+    "boot_hw_wdog_guard": false,
+    "supports_no_avb": true,
+    "has_dataext": false
+  },
+  "firmware_extract": {
+    "baseline_version": "OS4.0.3.0.XMCCNXM",
+    "uefi_elf_sha256": "80d1e59ac08c537d9bfb6b12bd6d595fa1831841ffd8d1cdf7694837586ca5bd",
+    "vendor_boot_sha256": "f38a49e799c030ec31dd3157f2abb1d19058a3a2dd9b71b1e1bff4bf7cb01644",
+    "android_dtb_model": "Qualcomm Technologies, Inc. Kalama v2 SoC",
+    "android_dtb_sha256": "a4da2abd854091c425019b66a1892e75efe47110872893bf4d11e8724033fc74",
+    "expected_raw_files_count": 54,
+    "dxe_guids": {
+      "FontDxe": "ed15ffd5-bc96-4107-9118-95366600188e",
+      "FvUtilsDxe": "e2534a24-1d9a-4a54-aaec-be8836d0f45d",
+      "ScmDxeCompat": "d8f91ddc-87c8-42a2-963e-8dd24a9f1fb5",
+      "ShmBridgeDxeLA": "41ebb6a6-2c19-4c02-841d-848ce004a282",
+      "VerifiedBootDxe": "fd975fb5-92c3-40b3-b05c-9c434326ab64",
+      "QcomPkg/Drivers/ProjectInfoDxe/ProjectInfoDxe.inf": "0a8d6360-7ef3-11ea-b20f-b3a524584400"
+    },
+    "patched_dxe_sha256": {
+      "ClockDxe": "53b7c974e1921a4d594a1a6f0e2897fb28ac175e7438351d0972116d96a92f9f",
+      "SPMIDxe": "c79d6b27b310766a4729890a38993f386420a431b65ce48e47cf9a1592c47393",
+      "UFSDxe": "dd3756b93517bb7bafa94b7d55890cba3b864f01e148036f07afec2553259f1e",
+      "PmicDxe": "35cb4c7fc089e0fd6687d6cbeb7308a363d8a01efc5290c2c1793bca6a898cd2",
+      "QcomWDogDxe": "fdc1df65e4a809fb0f6e6dfda98c583ef1d0d4448a009064b7e125917db62d9f",
+      "QcomChargerDxeLA": "de32875e9981db7e74c907b7f8cedf0b029536a0b0afa0ef143a011268211a8e",
+      "UsbConfigDxe": "1444e1cd90ef38c460240f1acbb8cc5a1059a10c5a6747f4413830db02336c4f"
+    }
+  },
+  "verify": {
+    "expected_resolution": [
+      1080,
+      2400
+    ],
+    "smbios_tokens": [
+      "Xiaomi",
+      "Xiaomi 13",
+      "fuxi"
+    ],
+    "abl_product": "fuxi",
+    "banner_model": "Xiaomi 13",
+    "local_extracted_dir": null,
+    "omitted_dxe_guids": [
+      "0a8d6360-7ef3-11ea-b20f-b3a524584400",
+      "7942a7eb-b7d5-4e2e-b908-831e4de55b58",
+      "3cf7f36e-5a97-496a-bb4b-d4f9937fa311",
+      "4138022f-06c7-4f79-9c94-7e33b511a4e7",
+      "1c04f529-0612-4319-9315-b2e75c16810a",
+      "5a50aa81-c3ae-4608-a0e3-41a2e69baf94",
+      "2d2e62cf-9ecf-43b7-8219-94e7fc713dfe",
+      "ea888df7-d431-44af-844c-7b29390f2758"
+    ],
+    "required_dxe_guids": {
+      "FontDxe": "ed15ffd5-bc96-4107-9118-95366600188e",
+      "SPMIDxe": "2a7b4bef-80cd-49e1-b473-374ba4d673fc",
+      "PmicDxe": "5776232e-082d-4b75-9a0e-fe1d13f7a5d9",
+      "QcomChargerDxeLA": "4bce7f36-428e-4393-99e3-7e0844404dba",
+      "QcomWDogDxe": "040e1e61-0afb-411b-9ec9-00f3fc59cc13",
+      "ClockDxe": "4db5dea6-5302-4d1a-8a82-677a683b0d29",
+      "UFSDxe": "0d35cd8e-97ea-4f9a-96af-0f0d89f76567",
+      "UsbConfigDxe": "cd823a4d-7dec-4531-ae5d-4134fa4127b8"
+    },
+    "required_raw_files": [
+      "Panel_M3_38_0c_0a_dsc_cmd.xml",
+      "QcomChargerCfg.cfg",
+      "SecParti.cfg",
+      "uefipil.cfg",
+      "BDS_Menu.cfg"
+    ],
+    "apriori_order": [
+      [
+        "I2CDxe",
+        "04de8591-d2b3-4077-bbbe-b12070094eb6"
+      ],
+      [
+        "SPMIDxe",
+        "2a7b4bef-80cd-49e1-b473-374ba4d673fc"
+      ],
+      [
+        "PmicDxe",
+        "5776232e-082d-4b75-9a0e-fe1d13f7a5d9"
+      ],
+      [
+        "UFSDxe",
+        "0d35cd8e-97ea-4f9a-96af-0f0d89f76567"
+      ],
+      [
+        "UsbPwrCtrlDxe",
+        "11faed4c-b21f-4d88-8e48-c4c28a1e50df"
+      ],
+      [
+        "QcomChargerDxeLA",
+        "4bce7f36-428e-4393-99e3-7e0844404dba"
+      ],
+      [
+        "ChargerExDxe",
+        "2e3042f3-2bb9-463f-8866-56d75b7c4ab0"
+      ],
+      [
+        "UsbfnDwc3Dxe",
+        "94f8a6a7-dc34-4101-88c1-99179cceae83"
+      ]
+    ],
+    "dxe_binary_patches": {
+      "ClockDxe": [
+        [
+          "0x0C52C",
+          "1f2003d5"
+        ]
+      ],
+      "SPMIDxe": [
+        [
+          "0x01554",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x02EAC",
+          "00008052c0035fd6"
+        ]
+      ],
+      "PmicDxe": [
+        [
+          "0x14744",
+          "00008052c0035fd6"
+        ],
+        [
+          "0x1CAF4",
+          "00008052c0035fd6"
+        ]
+      ],
+      "UFSDxe": [
+        [
+          "0x09574",
+          "210080d225050094"
+        ],
+        [
+          "0x09E30",
+          "00008052c0035fd6"
+        ]
+      ],
+      "UsbConfigDxe": [
+        [
+          "0x03F70",
+          "96000014"
+        ],
+        [
+          "0x0538C",
+          "0e000014"
+        ]
+      ],
+      "QcomChargerDxeLA": [
+        [
+          "0x07F04",
+          "48008052080000b9e0031faac0035fd6"
+        ],
+        [
+          "0x0D980",
+          "600000b4096a9852090000b9e0031faac0035fd6"
+        ],
+        [
+          "0x0DDBC",
+          "e0031faa"
+        ],
+        [
+          "0x0DDC4",
+          "22038052"
+        ]
+      ],
+      "QcomWDogDxe": [
+        [
+          "0x02378",
+          "00008052c0035fd6"
+        ]
+      ]
+    },
+    "memory_map_checks": [
+      {
+        "name": "FD Reserved I",
+        "addr": "0xA7000000",
+        "length": "0x00400000"
+      },
+      {
+        "name": "UEFI FD",
+        "addr": "0xC7CC0000",
+        "length": "0x00400000"
+      },
+      {
+        "name": "DXE Heap",
+        "addr": "0xBAB00000",
+        "length": "0x0D1C0000"
+      },
+      {
+        "name": "Display Reserved",
+        "addr": "0xB8000000",
+        "length": "0x02B00000"
+      },
+      {
+        "name": "Kernel Log",
+        "addr": "0xF3600000",
+        "length": "0x00200000"
+      },
+      {
+        "name": "Display Demura",
+        "addr": "0xA2A80000",
+        "length": "0x02B00000"
+      },
+      {
+        "name": "UEFI Stack",
+        "addr": "0xA760D000",
+        "length": "0x00040000"
+      },
+      {
+        "name": "UEFI RESV",
+        "addr": "0xA7ED9000",
+        "length": "0x00127000"
+      },
+      {
+        "name": "ADSP MHI",
+        "addr": "0x81F00000",
+        "length": "0x00020000"
+      },
+      {
+        "name": "Global SYNC",
+        "addr": "0x82600000",
+        "length": "0x00100000"
+      },
+      {
+        "name": "TZ Stat",
+        "addr": "0x82700000",
+        "length": "0x00100000"
+      },
+      {
+        "name": "MPSS DSM",
+        "addr": "0xD4D00000",
+        "length": "0x03300000"
+      },
+      {
+        "name": "XBL SC",
+        "addr": "0xD8100000",
+        "length": "0x00040000"
+      },
+      {
+        "name": "CPUCP FW",
+        "addr": "0xD8140000",
+        "length": "0x001C0000"
+      },
+      {
+        "name": "QTEE",
+        "addr": "0xD8300000",
+        "length": "0x00500000"
+      },
+      {
+        "name": "HWFence Shmem",
+        "addr": "0xE6440000",
+        "length": "0x002DD000"
+      },
+      {
+        "name": "AOP Config",
+        "addr": "0x81CA0000",
+        "length": "0x00044000"
+      },
+      {
+        "name": "RSRV2",
+        "addr": "0xA5580000",
+        "length": "0x00B80000"
+      },
+      {
+        "name": "RSRV3",
+        "addr": "0xEEB00000",
+        "length": "0x04B00000"
+      }
+    ],
+    "sec_finder_token": "KailuaSecFinder",
+    "dload_cookie_addr": "0x01FD9000",
+    "check_bds_linuxloader_only": true,
+    "check_sec_finder_unit": false,
+    "check_gpt4_templates": false,
+    "top_safe_area_px": 120
+  },
+  "release": {
+    "include_gpt_tool": false,
+    "generate_update_json": false
+  }
+}

@@ -43,7 +43,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec "$spec"
 
 ## 复核驱动配方
 
-设备[配置文件](../../config/devices/sm8735/xiaomi-yupei.json)中，`firmware_extract.source_dxe_sha256` 和 `patched_dxe_sha256` 分别锁定八个驱动的输入与输出。`extract_dxe.py` 在写入前核对输入摘要，按 `verify.dxe_binary_patches` 应用固定偏移字节，检查边界、PE 重定位冲突和输出摘要。所有驱动在提取阶段定稿，编译前核对暂存目录，编译后再对照镜像内的 PE、DEPEX 和资源。
+设备[配置文件](../../config/devices/sm8735/xiaomi-yupei.json)中，`firmware_extract.source_dxe_sha256` 和 `patched_dxe_sha256` 分别锁定八个驱动的输入与输出，`verify.dxe_binary_patches` 以内联 `asm` 与 `asm_file`（含 `symbols`、`rva_0x<hex>` 与 `orig` 原指令核对）直接声明全部 25 处补丁。`extract_dxe.py` 在写入前核对原厂驱动摘要与各补丁点原始字节，经 LLVM 按目标 PE `RVA` 批量汇编链接后应用补丁，并检查边界、PE 重定位冲突和输出摘要；`.extract_stamp.json` 同时纳入所引用 `.S` 文件摘要。所有驱动在提取阶段定稿，编译前核对暂存目录，编译后再对照镜像内的 PE、DEPEX 和资源。
 
 | 驱动 | 补丁数 | 实际变化字节 | PE 文件偏移 |
 | --- | ---: | ---: | --- |
@@ -58,7 +58,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec "$spec"
 
 共 25 处、462 个变化字节。补丁内可能包含原值相同的字节，变化数按逐字节比对统计。`PmicDxe` 保留原厂 VBATT 读取逻辑，五个调用点转到 `0x35D00` 的 212 字节 [VADC 适配器](../../scripts/devices/xiaomi-yupei/asm/vadc_request.S)。该适配器仅允许指定 ADC 请求与转换完成确认，普通写入路径仍受限制。`UFSDxe` 的两个回调使用 [UFS 地址检查](../../scripts/devices/xiaomi-yupei/asm/ufs_handoff.S)。`EXFG` 的[读取检查](../../scripts/devices/xiaomi-yupei/asm/exfg_read.S)要求返回两字节数据。
 
-配置中的 25 处补丁由 `scripts/devices/xiaomi-yupei/hardware.py` 在构建前核对提取缓存摘要，并在镜像校验阶段对照 PE、DEPEX、RawFiles 与配方摘要。
+配置中的 25 处 ASM 补丁由 `scripts/devices/xiaomi-yupei/hardware.py` 在构建前与镜像校验阶段统一经 `extract_dxe.py` 汇编还原，核对 `PLAN_SHA` 配方摘要、提取缓存摘要以及镜像内的 PE、DEPEX 与 RawFiles。
 
 ### 原厂输入与资源
 

@@ -2,13 +2,10 @@
 # SPDX-License-Identifier: LicenseRef-PABL-FB-NonCommercial
 """Validate the Pad 8 .12 extraction cache and NOSB image against its reviewed plan."""
 import argparse
-import sys
 import json
-import struct
-import subprocess
+import sys
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import device_config
@@ -34,54 +31,8 @@ SOURCES = {
     "PmicDxe": "b52d4903f4c8cbfdb0bc66aad1b8ba7a2f0b412007005c878726c4191f53d399",
     "EXFG": "2876467e5e5cd5d65c9653f933f355fefc474e061252c395706c294cd12ca643",
 }
-# Raw offset == RVA for these PE images. The full input digest protects the
-# whole file; these records also pin the reviewed site and its original word.
-SITES = {
-    "ButtonsDxe": [
-        (0x3fb8, "a02300d1", 0x3fd4, "Reuse ABL PMIC key inputs. Keep DT parsing, TLMM handling and polling"),
-        (0x4024, "28000090", 0x4008, "Return GPIO error without formatting EFI_STATUS as a UTF-16 pointer"),
-        (0x4060, "025978f8", 0x4008, "Return unsupported type without using an ASCII label as UTF-16"),
-    ],
-    "ClockDxe": [
-        (0x41f8, "880200b0", 0x424c, "Resume clock setup at the .12 continuation"),
-    ],
-    "QcomWDogDxe": [
-        (0x2450, "fd7bbea9", "return_zero", "Return without reprogramming the watchdog"),
-    ],
-    "UFSDxe": [
-        (0xafa8, "b4050094", "ufs_call", "Pass x1=1 to the .12 routine at 0xc7a4"),
-        (0x12050, "c0000034", "ufs_host", "Call 0x111a8 with the host context and resume at 0x12068"),
-        (0x13da8, "20070034", 0x20f10, "Check context fields at +8 and +24"),
-        (0x14040, "80fbff34", 0x20f60, "Check context fields at +8 and +32"),
-        (0x1bccc, "ff0301d1", "return_zero", "Return zero at the .12 entry point"),
-        (0x20f10, "00000000", "ufs_handoff", "Check alignment and address ranges before resuming"),
-    ],
-    "UsbConfigDxe": [
-        (0x3fe4, "c80d00b5", 0x419c, "Preserve ABL USB domain ownership"),
-        (0x4bf8, "28010034", 0x4c1c, "Take the existing branch to 0x4c1c"),
-    ],
-    "SPMIDxe": [
-        (0x157c, "400500b4", "return_zero", "Skip the read-modify-write operation"),
-        (0x2dc0, "fd7bbda9", "return_zero", "Return zero at the second SPMI entry point"),
-    ],
-    "PmicDxe": [
-        (0x16b34, "ffc300d1", "return_zero", "Skip post-init writes"),
-        (0x208d0, "fd7bbfa9", "return_zero", "Keep ordinary SPMI writes disabled"),
-        (0x2ed6c, "c970ff97", "vadc_call", "VADC acknowledgement"),
-        (0x2ed94, "bf70ff97", "vadc_call", "VADC acknowledgement"),
-        (0x2eec8, "7270ff97", "vadc_call", "VADC conversion"),
-        (0x2f050, "1070ff97", "vadc_call", "VADC conversion"),
-        (0x2f074, "0770ff97", "vadc_call", "VADC conversion"),
-        (0x35d00, "00000000", "vadc_request", "Allow only the reviewed ADC transactions"),
-    ],
-    "EXFG": [
-        (0x1828, "60010054", 0x186c, "Leave charge-pump setup to ABL, retain I2C open and reads"),
-        (0x1c94, "60020034", "exfg_read", "Require two voltage bytes even when I2C reports success"),
-    ],
-}
-# This pin covers the exact native extractor configuration, including output digests.
+# Locks the exact resolved machine-code bytes and output digests of all 25 ASM sites.
 PLAN_SHA = "1236a4ca2b9a9dde164c4ba563e27e67e7dfb1904e2dadc3365e66de3c9dee72"
-ASSEMBLY = {"ufs_handoff": 156, "exfg_read": 20, "vadc_request": 212}
 sha = ex.sha256_bytes
 
 
@@ -108,45 +59,20 @@ def profile(cfg):
             and cfg["oem_profile"]["supports_no_avb"] is True
             and vf.get("check_bds_linuxloader_only") is True, "expected experimental NOSB profile")
     require(fw.get("source_dxe_sha256") == SOURCES, "unexpected .12 source digests")
-    plan = {"dxe_binary_patches": vf["dxe_binary_patches"], "patched_dxe_sha256": fw["patched_dxe_sha256"]}
+    resolved = ex.resolve_all_device_patches(cfg)
+    require(
+        sum(len(plist) for plist in resolved.values()) == 25
+        and all(rp.orig_bytes is not None for plist in resolved.values() for rp in plist),
+        "incomplete .12 ASM patch metadata",
+    )
+    canonical_patches = {
+        drv: [[rp.offset_raw, rp.patch_bytes.hex()] for rp in plist]
+        for drv, plist in resolved.items()
+    }
+    plan = {"dxe_binary_patches": canonical_patches, "patched_dxe_sha256": fw["patched_dxe_sha256"]}
     require(set(plan["dxe_binary_patches"]) == set(plan["patched_dxe_sha256"]) == set(SOURCES)
             and plan_digest(plan) == PLAN_SHA, "unreviewed Post-ABL profile")
     return plan
-
-
-def assemble(name):
-    require(name in ASSEMBLY, "unknown snippet")
-    src = Path(__file__).with_name("asm") / (name + ".S")
-    with TemporaryDirectory() as tmp:
-        obj, binary = Path(tmp) / "snippet.o", Path(tmp) / "snippet.bin"
-        subprocess.run(["clang", "--target=aarch64-linux-gnu", "-c", str(src), "-o", str(obj)], check=True)
-        rel = subprocess.check_output(["llvm-readelf", "-r", str(obj)], text=True)
-        require("There are no relocations" in rel, f"{name}: unresolved relocations")
-        subprocess.run(["llvm-objcopy", "-O", "binary", "-j", ".text", str(obj), str(binary)], check=True)
-        code = binary.read_bytes()
-    require(len(code) == ASSEMBLY[name], f"{name}: unexpected length")
-    return code
-
-
-def branch(pc, target, *, link=False):
-    delta = target - pc
-    require(delta % 4 == 0 and -(1 << 27) <= delta < (1 << 27), "branch out of range")
-    return struct.pack("<I", (0x94000000 if link else 0x14000000) | ((delta >> 2) & 0x3ffffff))
-
-
-def encode(pc, action):
-    if isinstance(action, int):
-        return branch(pc, action)
-    if action == "return_zero":
-        return struct.pack("<II", 0x52800000, 0xd65f03c0)  # mov w0, #0 / ret
-    if action == "vadc_call":
-        return branch(pc, 0x35d00, link=True)
-    if action == "ufs_call":
-        return struct.pack("<I", 0xd2800021) + branch(pc + 4, 0xc7a4, link=True)
-    if action == "ufs_host":
-        return (struct.pack("<II", 0xaa1303e0, 0x52800001)
-                + branch(pc + 8, 0x111a8, link=True) + branch(pc + 12, 0x12068))
-    return assemble(action)
 
 
 def stock_manifest():
@@ -195,6 +121,8 @@ def check_tree(tree):
 
 
 def audit(outer, inner):
+    cfg = device_config.load_device_spec(SPEC)
+    plan = profile(cfg)
     manifest = stock_manifest()
     files = inner["files"]
     apr = section(files, APRIORI, 0x19)
@@ -219,7 +147,7 @@ def audit(outer, inner):
             require(expected_sha == STOCK_CHARGER_SHA, "stock charger mismatch")
         require(pe == expected, f"{name} unexpected PE")
         rows[name] = {"guid": guid, "original_sha256": SOURCES.get(name, expected_sha),
-                      "sha256": expected_sha, "post_abl_sites": len(SITES.get(name, []))}
+                      "sha256": expected_sha, "post_abl_sites": len(plan["dxe_binary_patches"].get(name, []))}
     require(len(rows) == 63 and deps == 53, "unexpected NOSB driver or dependency count")
     count = 0
     for guid, name, rel, location in manifest["freeform_specs"]:

@@ -238,6 +238,21 @@ def classify_changed_paths(
                 reasons["ignored"].append(f"{path} (deleted device)")
             continue
 
+        # 4b. Per-device scripts and ASM patch payloads: scripts/devices/<device>/...
+        if len(parts) >= 3 and parts[0] == "scripts" and parts[1] == "devices":
+            dev_name = parts[2]
+            hits = [
+                spec
+                for spec, cfg in all_devices.items()
+                if cfg.get("device") == dev_name
+            ]
+            if hits:
+                matched_devices.update(hits)
+                reasons["device_specific"].append(f"{path} -> {', '.join(sorted(hits))}")
+            else:
+                reasons["ignored"].append(f"{path} (no matching active device)")
+            continue
+
         # 5. src_overlay/Platforms/...
         if len(parts) >= 3 and parts[0] == "src_overlay" and parts[1] == "Platforms":
             pkg = parts[2]

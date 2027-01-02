@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-PABL-FB-NonCommercial
-// yupei OS4.0.12: called solely from the stock VADC immediate conversion
-// and EOC acknowledgement functions. Keep ordinary PMIC writes disabled.
+// Baseline: OS4.0.12.0.XPZCNXM | Driver: PmicDxe.efi | Offset/RVA: 0x35D00 (212 bytes)
+// Called solely from the five stock VADC immediate conversion and EOC
+// acknowledgement call sites (0x2ED6C, 0x2ED94, 0x2EEC8, 0x2F050, 0x2F074).
+// Ordinary PMIC writes remain disabled at 0x208D0.
 // w0 bus, w1 SID, w2 register, w3 length, x4 bytes. No caller-supplied data
 // from USB. Fail closed unless the PMK8550 ADC SDAM transaction matches.
 .text
-.Lstart:
+.global vadc_request
+vadc_request:
     cbnz    w0, .Lbad
     cbnz    w1, .Lbad
     cbz     x4, .Lbad
@@ -59,10 +62,10 @@
     mov     w5, w3
     mov     w3, w2
     mov     w2, #1
-    // Reuse .12's SPMI protocol dispatch and propagate all errors.
+    // Reuse .12's SPMI protocol dispatch (0x208d8) and propagate all errors.
     stp     x29, x30, [sp, #-16]!
     mov     x29, sp
-    b       .Lstart + (0x208d8 - 0x35d00)
+    b       spmi_protocol_dispatch
 .Lbad:
     mov     w0, #1
     ret

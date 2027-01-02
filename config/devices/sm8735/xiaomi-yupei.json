@@ -159,120 +159,194 @@
     ],
     "dxe_binary_patches": {
       "SPMIDxe": [
-        [
-          "0x0157C",
-          "00008052c0035fd6"
-        ],
-        [
-          "0x02DC0",
-          "00008052c0035fd6"
-        ]
+        {
+          "offset": "0x0157C",
+          "orig": "400500b4",
+          "asm": "mov w0, #0; ret",
+          "note": "Skip the read-modify-write operation"
+        },
+        {
+          "offset": "0x02DC0",
+          "orig": "fd7bbda9",
+          "asm": "mov w0, #0; ret",
+          "note": "Return zero at the second SPMI entry point"
+        }
       ],
       "UFSDxe": [
-        [
-          "0x0AFA8",
-          "210080d2fe050094"
-        ],
-        [
-          "0x12050",
-          "e00313aa0100805254fcff9703000014"
-        ],
-        [
-          "0x13DA8",
-          "5a340014"
-        ],
-        [
-          "0x14040",
-          "c8330014"
-        ],
-        [
-          "0x1BCCC",
-          "00008052c0035fd6"
-        ],
-        [
-          "0x20F10",
-          "1f0840f2c17bf9546ab2b7d20b9cbad21f000aeb437bf9541f000beb027bf954080440f91f010aeba37af9541f010beb627af954090c40f93f010aeb037af9543f010bebc279f95495cbff17000000001f0840f26182f9546ab2b7d20b9cbad21f000aebe381f9541f000beba281f954080440f91f010aeb4381f9541f010beb0281f954091040f93f010aeba380f9543f010beb6280f95427ccff17"
-        ]
+        {
+          "offset": "0x0AFA8",
+          "orig": "b4050094",
+          "asm": "mov x1, #1; bl ufs_init_helper",
+          "symbols": {
+            "ufs_init_helper": "0x0C7A4"
+          },
+          "note": "Pass x1=1 to the .12 routine at 0xc7a4"
+        },
+        {
+          "offset": "0x12050",
+          "orig": "c0000034",
+          "asm": [
+            "mov x0, x19",
+            "mov w1, #0",
+            "bl ufs_query_host",
+            "b ufs_host_resume"
+          ],
+          "symbols": {
+            "ufs_query_host": "0x111A8",
+            "ufs_host_resume": "0x12068"
+          },
+          "note": "Call 0x111a8 with the host context and resume at 0x12068"
+        },
+        {
+          "offset": "0x13DA8",
+          "orig": "20070034",
+          "asm": "b ufs_handoff_ctx24",
+          "note": "Check context fields at +8 and +24"
+        },
+        {
+          "offset": "0x14040",
+          "orig": "80fbff34",
+          "asm": "b ufs_handoff_ctx32",
+          "note": "Check context fields at +8 and +32"
+        },
+        {
+          "offset": "0x1BCCC",
+          "orig": "ff0301d1",
+          "asm": "mov w0, #0; ret",
+          "note": "Return zero at the .12 entry point"
+        },
+        {
+          "offset": "0x20F10",
+          "orig": "00000000",
+          "asm_file": "ufs_handoff.S",
+          "symbols": {
+            "ufs_ctx24_reject": "0x13E8C",
+            "ufs_ctx24_resume": "0x13DAC",
+            "ufs_ctx32_reject": "0x13FB0",
+            "ufs_ctx32_resume": "0x14044"
+          },
+          "note": "Check alignment and address ranges before resuming"
+        }
       ],
       "UsbConfigDxe": [
-        [
-          "0x03FE4",
-          "6e000014"
-        ],
-        [
-          "0x04BF8",
-          "09000014"
-        ]
+        {
+          "offset": "0x03FE4",
+          "orig": "c80d00b5",
+          "asm": "b rva_0x419c",
+          "note": "Preserve ABL USB domain ownership"
+        },
+        {
+          "offset": "0x04BF8",
+          "orig": "28010034",
+          "asm": "b rva_0x4c1c",
+          "note": "Take the existing branch to 0x4c1c"
+        }
       ],
       "ClockDxe": [
-        [
-          "0x041F8",
-          "15000014"
-        ]
+        {
+          "offset": "0x041F8",
+          "orig": "880200b0",
+          "asm": "b rva_0x424c",
+          "note": "Resume clock setup at the .12 continuation"
+        }
       ],
       "PmicDxe": [
-        [
-          "0x16B34",
-          "00008052c0035fd6"
-        ],
-        [
-          "0x208D0",
-          "00008052c0035fd6"
-        ],
-        [
-          "0x2ED6C",
-          "e51b0094"
-        ],
-        [
-          "0x2ED94",
-          "db1b0094"
-        ],
-        [
-          "0x2EEC8",
-          "8e1b0094"
-        ],
-        [
-          "0x2F050",
-          "2c1b0094"
-        ],
-        [
-          "0x2F074",
-          "231b0094"
-        ],
-        [
-          "0x35D00",
-          "6006003541060035240600b4487c08531f410271c1050054481c00121f3d0171200200541f490171800300547f040071e1040054890040391f410171000100541f2d0171600000541f950371010400543f050071c10300541700001489030035150000147f0c007121030054890240b93f3d0271c1020054890040393f1d007161020054890440393f0102710102005489084039efffff177f14007181010054890840393f3d02712101005489104039e9000035e503032ae303022a22008052fd7bbfa9fd030091c4aaff1720008052c0035fd6"
-        ]
+        {
+          "offset": "0x16B34",
+          "orig": "ffc300d1",
+          "asm": "mov w0, #0; ret",
+          "note": "Skip post-init writes"
+        },
+        {
+          "offset": "0x208D0",
+          "orig": "fd7bbfa9",
+          "asm": "mov w0, #0; ret",
+          "note": "Keep ordinary SPMI writes disabled"
+        },
+        {
+          "offset": "0x2ED6C",
+          "orig": "c970ff97",
+          "asm": "bl vadc_request",
+          "note": "VADC acknowledgement"
+        },
+        {
+          "offset": "0x2ED94",
+          "orig": "bf70ff97",
+          "asm": "bl vadc_request",
+          "note": "VADC acknowledgement"
+        },
+        {
+          "offset": "0x2EEC8",
+          "orig": "7270ff97",
+          "asm": "bl vadc_request",
+          "note": "VADC conversion"
+        },
+        {
+          "offset": "0x2F050",
+          "orig": "1070ff97",
+          "asm": "bl vadc_request",
+          "note": "VADC conversion"
+        },
+        {
+          "offset": "0x2F074",
+          "orig": "0770ff97",
+          "asm": "bl vadc_request",
+          "note": "VADC conversion"
+        },
+        {
+          "offset": "0x35D00",
+          "orig": "00000000",
+          "asm_file": "vadc_request.S",
+          "symbols": {
+            "spmi_protocol_dispatch": "0x208D8"
+          },
+          "note": "Allow only the reviewed ADC transactions"
+        }
       ],
       "QcomWDogDxe": [
-        [
-          "0x02450",
-          "00008052c0035fd6"
-        ]
+        {
+          "offset": "0x02450",
+          "orig": "fd7bbea9",
+          "asm": "mov w0, #0; ret",
+          "note": "Return without reprogramming the watchdog"
+        }
       ],
       "EXFG": [
-        [
-          "0x01828",
-          "11000014"
-        ],
-        [
-          "0x01C94",
-          "80000035e80b40b91f09007100020054ff0b00b9"
-        ]
+        {
+          "offset": "0x01828",
+          "orig": "60010054",
+          "asm": "b rva_0x186c",
+          "note": "Leave charge-pump setup to ABL, retain I2C open and reads"
+        },
+        {
+          "offset": "0x01C94",
+          "orig": "60020034",
+          "asm_file": "exfg_read.S",
+          "symbols": {
+            "exfg_read_ok": "0x01CE0"
+          },
+          "note": "Require two voltage bytes even when I2C reports success"
+        }
       ],
       "ButtonsDxe": [
-        [
-          "0x03FB8",
-          "07000014"
-        ],
-        [
-          "0x04024",
-          "f9ffff17"
-        ],
-        [
-          "0x04060",
-          "eaffff17"
-        ]
+        {
+          "offset": "0x03FB8",
+          "orig": "a02300d1",
+          "asm": "b rva_0x3fd4",
+          "note": "Reuse ABL PMIC key inputs. Keep DT parsing, TLMM handling and polling"
+        },
+        {
+          "offset": "0x04024",
+          "orig": "28000090",
+          "asm": "b rva_0x4008",
+          "note": "Return GPIO error without formatting EFI_STATUS as a UTF-16 pointer"
+        },
+        {
+          "offset": "0x04060",
+          "orig": "025978f8",
+          "asm": "b rva_0x4008",
+          "note": "Return unsupported type without using an ASCII label as UTF-16"
+        }
       ]
     },
     "memory_map_checks": [

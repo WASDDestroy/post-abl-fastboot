@@ -1407,13 +1407,17 @@ def inspect_target_image(img_path: Path, cfg: dict, extract_profile: dict) -> di
             resolved_guid = disk_guid
         assert resolved_guid is not None, f"Cannot resolve {drv_name} FILE_GUID"
         drv_pe = get_pe_by_guid(resolved_guid)
-        for off_val, patch_hex in patches:
-            off = device_config.parse_int(off_val)
-            exp = bytes.fromhex(patch_hex)
+        pe_secs = extract_dxe.parse_pe_sections(drv_pe)
+        resolved_patches = extract_dxe.resolve_driver_patches(
+            cfg, drv_name, patches, pe_secs=pe_secs
+        )
+        for rp in resolved_patches:
+            off = rp.offset
+            exp = rp.patch_bytes
             got = drv_pe[off : off + len(exp)]
             assert got == exp, (
-                f"{img_path.name}: {drv_name}.efi patch mismatch @ 0x{off:x}: "
-                f"got {got.hex()}, expected {patch_hex}"
+                f"{img_path.name}: {drv_name}.efi patch mismatch @ 0x{off:x} ({rp.source_label}): "
+                f"got {got.hex()}, expected {exp.hex()}"
             )
         if drv_name in patched_sha_map:
             exp_pe_sha = patched_sha_map[drv_name].lower()
@@ -2097,6 +2101,7 @@ def verify_declarative_extract_profile(cfg: dict, product_out: Path) -> dict:
         f"{cfg['_config_path']}: dxe_binary_patches keys ({sorted(patch_keys)}) != "
         f"patched_dxe_sha256 keys ({sorted(sha_keys)})"
     )
+    extract_dxe.validate_device_patch_table(cfg)
 
     overlay_dev_dir = ROOT / "src_overlay" / "Platforms" / cfg["package"] / "Device" / cfg["device"]
     assert not (overlay_dev_dir / "Binaries").exists(), (

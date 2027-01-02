@@ -35,8 +35,12 @@ import sys
 import tarfile
 import tempfile
 import uuid
+from dataclasses import dataclass
+from hashlib import sha256
+import os
+import subprocess
 from pathlib import Path, PurePosixPath
-from typing import Callable
+from typing import Any, Callable
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent
@@ -649,15 +653,549 @@ def parse_pe_relocs(pe: bytes) -> set[int]:
     return covered_rvas
 
 
+ALLOWED_PATCH_SPEC_KEYS = frozenset(
+    {"offset", "rva", "orig", "asm", "asm_file", "hex", "symbols", "note"}
+)
+LINKER_RESERVED_KEYWORDS = frozenset(
+    {"SECTIONS", "KEEP", "AT", "MEMORY", "PHDRS", "VERSION", "ENTRY", "PROVIDE"}
+)
+ASM_SYMBOL_RE = re.compile(r"^[A-Za-z_.$][A-Za-z0-9_.$]*$")
+AUTO_RVA_SYMBOL_RE = re.compile(r"\brva_0x([0-9a-fA-F]+)\b")
+ASM_LEADING_LABEL_RE = re.compile(r"^[A-Za-z0-9_.$]+:\s*")
+ASM_STMT_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_.]*)\s+(.+)$")
+BARE_NUM_TARGET_RE = re.compile(r"^#?[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
+
+_LLVM_TOOLS_CACHE: tuple[str, str] | None = None
+_ASM_DRIVER_CACHE: dict[tuple, dict[int, bytes]] = {}
+
+
+@dataclass(frozen=True)
+class NormalizedPatchSpec:
+    offset: int
+    offset_raw: str
+    kind: str  # "hex" | "asm" | "asm_file"
+    payload: str
+    asm_path: Path | None
+    explicit_rva: int | None
+    orig_bytes: bytes | None
+    symbols: tuple[tuple[str, int], ...]
+    note: str
+    source_label: str
+
+
+@dataclass(frozen=True)
+class ResolvedPatch:
+    offset: int
+    offset_raw: str
+    rva: int
+    kind: str
+    patch_bytes: bytes
+    orig_bytes: bytes | None
+    note: str
+    source_label: str
+
+
+def _resolve_llvm_asm_tools() -> tuple[str, str]:
+    global _LLVM_TOOLS_CACHE
+    if _LLVM_TOOLS_CACHE is not None:
+        return _LLVM_TOOLS_CACHE
+
+    search_dirs: list[Path] = []
+    env_bin = os.environ.get("CLANG_BIN", "").strip()
+    if env_bin:
+        search_dirs.append(Path(env_bin))
+    search_dirs.append(Path("/usr/lib/llvm-14/bin"))
+
+    clang_path: str | None = None
+    lld_path: str | None = None
+    for d in search_dirs:
+        c = d / "clang"
+        l = d / "ld.lld"
+        if c.is_file() and os.access(c, os.X_OK) and l.is_file() and os.access(l, os.X_OK):
+            clang_path, lld_path = str(c), str(l)
+            break
+
+    if clang_path is None or lld_path is None:
+        clang_path = shutil.which("clang-14") or shutil.which("clang")
+        lld_path = shutil.which("ld.lld-14") or shutil.which("ld.lld")
+
+    if not clang_path or not lld_path:
+        raise RuntimeError(
+            "Missing LLVM AArch64 assembler/linker (clang + ld.lld); "
+            "run inside WSL2/Linux with LLVM-14 installed or set CLANG_BIN."
+        )
+
+    _LLVM_TOOLS_CACHE = (clang_path, lld_path)
+    return _LLVM_TOOLS_CACHE
+
+
+def resolve_device_asm_path(cfg: dict | None, asm_file: str) -> Path:
+    if not cfg or not cfg.get("device"):
+        raise ValueError(f"asm_file {asm_file!r} requires a loaded device profile context")
+    if not isinstance(asm_file, str) or not asm_file.strip():
+        raise ValueError(f"Invalid empty asm_file {asm_file!r}")
+    raw = asm_file.strip()
+    asm_root = (ROOT / "scripts" / "devices" / str(cfg["device"]) / "asm").resolve()
+    cand = (asm_root / raw).resolve()
+    if Path(raw).is_absolute() or not cand.is_relative_to(asm_root) or not cand.is_file():
+        raise ValueError(
+            f"Invalid asm_file {asm_file!r} for device {cfg['device']!r} "
+            f"(must exist under {asm_root})"
+        )
+    return cand
+
+
+def _parse_hex_bytes(raw: Any, field_name: str, ctx: str) -> bytes:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{ctx}: {field_name} must be a non-empty hex string")
+    try:
+        out = bytes.fromhex(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{ctx}: invalid hex in {field_name} ({raw!r}): {exc}") from exc
+    if not out:
+        raise ValueError(f"{ctx}: {field_name} must decode to at least 1 byte")
+    return out
+
+
+def _strip_asm_comments(asm_text: str) -> str:
+    no_block = re.sub(r"/\*.*?\*/", " ", asm_text, flags=re.DOTALL)
+    lines = [line.split("//", 1)[0] for line in no_block.splitlines()]
+    return "\n".join(lines)
+
+
+def _split_top_level_operands(operands: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    for ch in operands:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth > 0:
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append("".join(cur).strip())
+    return parts
+
+
+def _check_no_bare_numeric_pc_targets(clean_asm: str, source_label: str) -> None:
+    """Reject bare integer targets on PC-relative AArch64 instructions.
+
+    Clang's integrated assembler treats `b 0x424c` as `b (. + 0x424c)` rather than
+    branching to target RVA `0x424c`. Authors must use `rva_0x424c`, an explicit symbol
+    in `symbols`, a local label, or `. + <offset>`.
+    """
+    for raw_line in clean_asm.splitlines():
+        for raw_stmt in raw_line.split(";"):
+            stmt = raw_stmt.strip()
+            while stmt:
+                m_lbl = ASM_LEADING_LABEL_RE.match(stmt)
+                if not m_lbl:
+                    break
+                stmt = stmt[m_lbl.end() :].strip()
+            if not stmt or stmt.startswith("."):
+                continue
+            m = ASM_STMT_RE.match(stmt)
+            if not m:
+                continue
+            mnem = m.group(1).lower()
+            ops_str = m.group(2).strip()
+            target: str | None = None
+            if mnem in {"b", "bl"} or mnem.startswith(("b.", "bc.")):
+                target = ops_str
+            elif mnem in {"cbz", "cbnz", "tbz", "tbnz", "adr", "adrp"}:
+                parts = _split_top_level_operands(ops_str)
+                if len(parts) >= 2:
+                    target = parts[-1]
+            elif mnem in {"ldr", "ldrsw", "prfm"}:
+                parts = _split_top_level_operands(ops_str)
+                if len(parts) == 2 and "[" not in parts[1] and not parts[1].startswith("="):
+                    target = parts[1]
+            if target and BARE_NUM_TARGET_RE.match(target):
+                raise ValueError(
+                    f"{source_label}: bare numeric PC-relative target {target!r} in '{stmt}' "
+                    f"is assembled by Clang as PC+offset rather than target RVA; "
+                    f"use 'rva_0x<hex>', a named entry in 'symbols', or '. + <offset>'"
+                )
+
+
+def normalize_driver_patch_specs(
+    cfg: dict | None,
+    drv_name: str,
+    patch_specs: list,
+) -> list[NormalizedPatchSpec]:
+    if not isinstance(patch_specs, list):
+        raise ValueError(f"{drv_name}: dxe_binary_patches entry must be a list")
+
+    out: list[NormalizedPatchSpec] = []
+    for idx, entry in enumerate(patch_specs):
+        ctx = f"{drv_name} patch[{idx}]"
+        if isinstance(entry, (list, tuple)):
+            if len(entry) != 2:
+                raise ValueError(f"{ctx}: legacy list entry must be [offset, hex_str]")
+            off_raw_val, hex_raw = entry
+            off = device_config.parse_int(off_raw_val)
+            if off < 0:
+                raise ValueError(f"{ctx}: negative offset 0x{off:X}")
+            off_raw_str = str(off_raw_val).strip() if isinstance(off_raw_val, str) else f"0x{off:05X}"
+            patch_b = _parse_hex_bytes(hex_raw, "hex", ctx)
+            out.append(
+                NormalizedPatchSpec(
+                    offset=off,
+                    offset_raw=off_raw_str,
+                    kind="hex",
+                    payload=patch_b.hex(),
+                    asm_path=None,
+                    explicit_rva=None,
+                    orig_bytes=None,
+                    symbols=(),
+                    note="",
+                    source_label=f"{drv_name}@0x{off:X}[hex]",
+                )
+            )
+            continue
+
+        if not isinstance(entry, dict):
+            raise ValueError(f"{ctx}: expected [offset, hex] list or patch spec object")
+
+        unknown_keys = sorted(set(entry.keys()) - ALLOWED_PATCH_SPEC_KEYS)
+        if unknown_keys:
+            raise ValueError(f"{ctx}: unsupported patch spec keys {unknown_keys}")
+        if "offset" not in entry:
+            raise ValueError(f"{ctx}: missing required key 'offset'")
+
+        off_raw_val = entry["offset"]
+        off = device_config.parse_int(off_raw_val)
+        if off < 0:
+            raise ValueError(f"{ctx}: negative offset 0x{off:X}")
+        off_raw_str = str(off_raw_val).strip() if isinstance(off_raw_val, str) else f"0x{off:05X}"
+
+        payload_keys = [k for k in ("asm", "asm_file", "hex") if entry.get(k) is not None]
+        if len(payload_keys) != 1:
+            raise ValueError(
+                f"{ctx} (@0x{off:X}): specify exactly one of 'asm', 'asm_file', or 'hex' "
+                f"(got {payload_keys or 'none'})"
+            )
+        kind = payload_keys[0]
+
+        explicit_rva: int | None = None
+        if entry.get("rva") is not None:
+            explicit_rva = device_config.parse_int(entry["rva"])
+            if explicit_rva < 0:
+                raise ValueError(f"{ctx}: negative rva 0x{explicit_rva:X}")
+
+        orig_bytes: bytes | None = None
+        if entry.get("orig") is not None:
+            orig_bytes = _parse_hex_bytes(entry["orig"], "orig", f"{ctx} (@0x{off:X})")
+
+        note = ""
+        if entry.get("note") is not None:
+            if not isinstance(entry["note"], str):
+                raise ValueError(f"{ctx}: 'note' must be a string")
+            note = entry["note"].strip()
+
+        raw_syms = entry.get("symbols")
+        sym_items: list[tuple[str, int]] = []
+        if raw_syms is not None:
+            if kind == "hex":
+                raise ValueError(f"{ctx} (@0x{off:X}): 'symbols' is only valid with 'asm' or 'asm_file'")
+            if not isinstance(raw_syms, dict):
+                raise ValueError(f"{ctx} (@0x{off:X}): 'symbols' must be an object mapping name -> address")
+            for sname, sval in sorted(raw_syms.items()):
+                if (
+                    not isinstance(sname, str)
+                    or not ASM_SYMBOL_RE.match(sname)
+                    or sname in LINKER_RESERVED_KEYWORDS
+                ):
+                    raise ValueError(f"{ctx} (@0x{off:X}): invalid symbol identifier {sname!r}")
+                saddr = device_config.parse_int(sval)
+                if saddr < 0:
+                    raise ValueError(f"{ctx} (@0x{off:X}): negative address for symbol {sname!r}")
+                sym_items.append((sname, saddr))
+
+        asm_path: Path | None = None
+        if kind == "hex":
+            patch_b = _parse_hex_bytes(entry["hex"], "hex", f"{ctx} (@0x{off:X})")
+            payload = patch_b.hex()
+            source_label = f"{drv_name}@0x{off:X}[hex]"
+        elif kind == "asm":
+            raw_asm = entry["asm"]
+            if isinstance(raw_asm, str):
+                payload = raw_asm.strip()
+            elif isinstance(raw_asm, list) and raw_asm and all(isinstance(x, str) for x in raw_asm):
+                payload = "\n".join(x.strip() for x in raw_asm if x.strip())
+            else:
+                raise ValueError(
+                    f"{ctx} (@0x{off:X}): 'asm' must be a non-empty string or list of instruction strings"
+                )
+            if not payload:
+                raise ValueError(f"{ctx} (@0x{off:X}): 'asm' must not be empty")
+            if off % 4 != 0:
+                raise ValueError(f"{ctx}: ASM patch offset 0x{off:X} must be 4-byte aligned")
+            source_label = f"{drv_name}@0x{off:X}[asm]"
+        else:
+            asm_path = resolve_device_asm_path(cfg, entry["asm_file"])
+            payload = entry["asm_file"].strip()
+            if off % 4 != 0:
+                raise ValueError(f"{ctx}: ASM patch offset 0x{off:X} must be 4-byte aligned")
+            source_label = f"{drv_name}@0x{off:X}[{payload}]"
+
+        out.append(
+            NormalizedPatchSpec(
+                offset=off,
+                offset_raw=off_raw_str,
+                kind=kind,
+                payload=payload,
+                asm_path=asm_path,
+                explicit_rva=explicit_rva,
+                orig_bytes=orig_bytes,
+                symbols=tuple(sym_items),
+                note=note,
+                source_label=source_label,
+            )
+        )
+    return out
+
+
+def _assemble_driver_asm_sites(
+    drv_name: str,
+    asm_sites: list[tuple[int, int, NormalizedPatchSpec, str]],
+) -> dict[int, bytes]:
+    """Assemble and RVA-link all ASM patch sites of a single DXE driver in one clang + ld.lld pass."""
+    cache_key = (
+        drv_name,
+        tuple(
+            (idx, rva, spec.kind, sha256_bytes(asm_src.encode("utf-8")), spec.symbols)
+            for idx, rva, spec, asm_src in asm_sites
+        ),
+    )
+    cached = _ASM_DRIVER_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    merged_symbols: dict[str, int] = {}
+    for _idx, rva, spec, asm_src in asm_sites:
+        if rva % 4 != 0:
+            raise ValueError(f"{spec.source_label}: target RVA 0x{rva:X} must be 4-byte aligned")
+        clean_asm = _strip_asm_comments(asm_src)
+        _check_no_bare_numeric_pc_targets(clean_asm, spec.source_label)
+        for sname, saddr in spec.symbols:
+            prev = merged_symbols.get(sname)
+            if prev is not None and prev != saddr:
+                raise ValueError(
+                    f"{drv_name}: conflicting symbol {sname!r} definitions "
+                    f"(0x{prev:X} vs 0x{saddr:X})"
+                )
+            merged_symbols[sname] = saddr
+        for m_rva in AUTO_RVA_SYMBOL_RE.finditer(clean_asm):
+            tok = m_rva.group(0)
+            addr_val = int(m_rva.group(1), 16)
+            prev = merged_symbols.get(tok)
+            if prev is not None and prev != addr_val:
+                raise ValueError(
+                    f"{drv_name}: auto RVA symbol {tok!r} conflicts with explicit value 0x{prev:X}"
+                )
+            merged_symbols[tok] = addr_val
+
+    clang_bin, lld_bin = _resolve_llvm_asm_tools()
+
+    with tempfile.TemporaryDirectory(prefix=f"pabl_asm_{drv_name}_") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        src_names: list[str] = []
+        obj_names: list[str] = []
+        for slot, (_idx, _rva, _spec, asm_src) in enumerate(asm_sites):
+            sname = f"site_{slot}.S"
+            oname = f"site_{slot}.o"
+            (tmp_dir / sname).write_text(f".text\n{asm_src}\n", encoding="utf-8", newline="\n")
+            src_names.append(sname)
+            obj_names.append(oname)
+
+        comp = subprocess.run(
+            [clang_bin, "--target=aarch64-linux-gnu", "-c", *src_names],
+            cwd=str(tmp_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if comp.returncode != 0:
+            raise ValueError(
+                f"{drv_name}: AArch64 ASM compilation failed:\n{comp.stderr.strip() or comp.stdout.strip()}"
+            )
+
+        ld_lines = [f"{sname} = 0x{saddr:x};" for sname, saddr in sorted(merged_symbols.items())]
+        ld_lines.append("SECTIONS {")
+        lma_cursor = 0x10000
+        expected_sec_rva: dict[str, tuple[int, int, str]] = {}
+        for slot, (orig_idx, rva, spec, _asm_src) in enumerate(asm_sites):
+            sec_name = f".patch_{slot}"
+            obj_sz = (tmp_dir / obj_names[slot]).stat().st_size
+            ld_lines.append(
+                f"  {sec_name} 0x{rva:x} : AT(0x{lma_cursor:x}) {{ KEEP({obj_names[slot]}(.text .text.*)) }}"
+            )
+            lma_cursor += max(0x10000, align_up(obj_sz, 0x1000))
+            expected_sec_rva[sec_name] = (orig_idx, rva, spec.source_label)
+        ld_lines.append("  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }")
+        ld_lines.append("}")
+
+        ld_path = tmp_dir / "patch_link.ld"
+        ld_path.write_text("\n".join(ld_lines) + "\n", encoding="utf-8", newline="\n")
+
+        linked_path = tmp_dir / "linked.elf"
+        link = subprocess.run(
+            [lld_bin, "--fatal-warnings", "-e", "0", "-T", ld_path.name, *obj_names, "-o", linked_path.name],
+            cwd=str(tmp_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if link.returncode != 0:
+            raise ValueError(
+                f"{drv_name}: AArch64 ASM RVA link failed:\n{link.stderr.strip() or link.stdout.strip()}"
+            )
+
+        elf = linked_path.read_bytes()
+
+    if len(elf) < 0x40 or elf[:4] != b"\x7fELF" or elf[4] != 2 or elf[5] != 1:
+        raise RuntimeError(f"{drv_name}: unexpected ELF64 output from ld.lld")
+    e_shoff = struct.unpack_from("<Q", elf, 0x28)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", elf, 0x3A)
+    shstr_off, shstr_sz = struct.unpack_from("<QQ", elf, e_shoff + e_shstrndx * e_shentsize + 0x18)
+    shstr = elf[shstr_off : shstr_off + shstr_sz]
+
+    out_by_idx: dict[int, bytes] = {}
+    for i in range(e_shnum):
+        sh = elf[e_shoff + i * e_shentsize : e_shoff + (i + 1) * e_shentsize]
+        sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", sh, 0)
+        nul = shstr.find(b"\x00", sh_name)
+        name = shstr[sh_name : (nul if nul >= 0 else len(shstr))].decode("ascii", "replace")
+        if not (sh_flags & 0x2):  # SHF_ALLOC
+            continue
+        if name in expected_sec_rva:
+            orig_idx, exp_rva, src_lbl = expected_sec_rva[name]
+            if sh_type != 1:  # SHT_PROGBITS
+                raise ValueError(f"{src_lbl}: expected SHT_PROGBITS section, got type {sh_type}")
+            if sh_addr != exp_rva:
+                raise ValueError(f"{src_lbl}: linked VMA 0x{sh_addr:X} != expected RVA 0x{exp_rva:X}")
+            if sh_size == 0 or sh_size % 4 != 0:
+                raise ValueError(
+                    f"{src_lbl}: assembled payload size {sh_size}B must be a positive multiple of 4"
+                )
+            out_by_idx[orig_idx] = elf[sh_offset : sh_offset + sh_size]
+        elif sh_size > 0:
+            raise ValueError(
+                f"{drv_name}: unexpected allocated section {name!r} ({sh_size}B) in ASM patch; "
+                f"all instructions/literals must reside in .text"
+            )
+
+    if len(out_by_idx) != len(asm_sites):
+        missing = [
+            spec.source_label
+            for orig_idx, _rva, spec, _src in asm_sites
+            if orig_idx not in out_by_idx
+        ]
+        raise ValueError(f"{drv_name}: ASM sites produced no .text output: {missing}")
+
+    _ASM_DRIVER_CACHE[cache_key] = out_by_idx
+    return out_by_idx
+
+
+def resolve_driver_patches(
+    cfg: dict | None,
+    drv_name: str,
+    patch_specs: list,
+    pe_secs: list[tuple[str, int, int, int, int]] | None = None,
+) -> list[ResolvedPatch]:
+    norm_specs = normalize_driver_patch_specs(cfg, drv_name, patch_specs)
+    if not norm_specs:
+        return []
+
+    site_rvas: list[int] = []
+    asm_sites: list[tuple[int, int, NormalizedPatchSpec, str]] = []
+    for idx, spec in enumerate(norm_specs):
+        if pe_secs is not None:
+            actual_rva = raw_to_rva(pe_secs, spec.offset)
+            if spec.explicit_rva is not None and spec.explicit_rva != actual_rva:
+                raise ValueError(
+                    f"{spec.source_label}: declared rva 0x{spec.explicit_rva:X} != "
+                    f"PE section RVA 0x{actual_rva:X}"
+                )
+            rva = actual_rva
+        else:
+            rva = spec.explicit_rva if spec.explicit_rva is not None else spec.offset
+        site_rvas.append(rva)
+
+        if spec.kind == "asm":
+            asm_sites.append((idx, rva, spec, spec.payload))
+        elif spec.kind == "asm_file":
+            assert spec.asm_path is not None
+            asm_sites.append((idx, rva, spec, spec.asm_path.read_text(encoding="utf-8")))
+
+    assembled_map = _assemble_driver_asm_sites(drv_name, asm_sites) if asm_sites else {}
+
+    resolved: list[ResolvedPatch] = []
+    for idx, spec in enumerate(norm_specs):
+        if spec.kind == "hex":
+            patch_b = bytes.fromhex(spec.payload)
+        else:
+            patch_b = assembled_map[idx]
+        resolved.append(
+            ResolvedPatch(
+                offset=spec.offset,
+                offset_raw=spec.offset_raw,
+                rva=site_rvas[idx],
+                kind=spec.kind,
+                patch_bytes=patch_b,
+                orig_bytes=spec.orig_bytes,
+                note=spec.note,
+                source_label=spec.source_label,
+            )
+        )
+
+    ordered = sorted(resolved, key=lambda item: (item.offset, len(item.patch_bytes)))
+    for prev, cur in zip(ordered, ordered[1:]):
+        prev_end = prev.offset + len(prev.patch_bytes)
+        if prev_end > cur.offset:
+            raise ValueError(
+                f"{drv_name}: overlapping patch ranges {prev.source_label} "
+                f"[0x{prev.offset:X}, 0x{prev_end:X}) and {cur.source_label} "
+                f"[0x{cur.offset:X}, 0x{cur.offset + len(cur.patch_bytes):X})"
+            )
+    return resolved
+
+
+def resolve_all_device_patches(cfg: dict) -> dict[str, list[ResolvedPatch]]:
+    patch_table = (cfg.get("verify") or {}).get("dxe_binary_patches") or {}
+    if not isinstance(patch_table, dict):
+        raise ValueError(f"{cfg.get('_config_path', '<cfg>')}: verify.dxe_binary_patches must be an object")
+    return {
+        drv_name: resolve_driver_patches(cfg, drv_name, raw_specs, pe_secs=None)
+        for drv_name, raw_specs in patch_table.items()
+    }
+
+
+def validate_device_patch_table(cfg: dict) -> None:
+    patch_table = (cfg.get("verify") or {}).get("dxe_binary_patches") or {}
+    if not isinstance(patch_table, dict):
+        raise ValueError(f"{cfg.get('_config_path', '<cfg>')}: verify.dxe_binary_patches must be an object")
+    for drv_name, raw_specs in patch_table.items():
+        normalize_driver_patch_specs(cfg, drv_name, raw_specs)
+
+
 def apply_strict_configured_patches(
     drv_name: str,
     pe_bytes: bytes,
-    patch_specs: list[list[str]],
+    patch_specs: list,
     expected_patched_sha256: str | None,
     baseline_version: str,
     expected_source_sha256: str | None = None,
+    cfg: dict | None = None,
 ) -> tuple[bytes, list[dict]]:
-    """Apply binary patches strictly at configured offsets and enforce locked baseline SHA-256."""
+    """Apply ASM or HEX binary patches strictly at configured offsets and enforce locked SHA-256."""
     if expected_source_sha256 is not None and sha256_bytes(pe_bytes) != expected_source_sha256.lower():
         raise BaselineMismatchError(
             f"{drv_name}.efi: source SHA-256 mismatch before patching, requires {baseline_version}"
@@ -679,19 +1217,33 @@ def apply_strict_configured_patches(
         )
 
     secs = parse_pe_sections(pe_bytes)
+    resolved_patches = resolve_driver_patches(cfg, drv_name, patch_specs, pe_secs=secs)
     relocs = parse_pe_relocs(pe_bytes)
     buf = bytearray(pe_bytes)
     records: list[dict] = []
 
-    for off_raw, patch_hex in patch_specs:
-        off = device_config.parse_int(off_raw)
-        patch = bytes.fromhex(patch_hex)
+    for rp in resolved_patches:
+        off = rp.offset
+        patch = rp.patch_bytes
         if off < 0 or off + len(patch) > len(buf):
             raise BaselineMismatchError(
                 f"{drv_name}.efi: configured patch offset 0x{off:X} (+{len(patch)}B) out of bounds "
                 f"(size=0x{len(buf):X}); requires stock firmware {baseline_version}"
             )
-        rva = raw_to_rva(secs, off)
+        if rp.orig_bytes is not None:
+            if off + len(rp.orig_bytes) > len(pe_bytes):
+                raise BaselineMismatchError(
+                    f"{drv_name}.efi: expected orig check @ 0x{off:X} (+{len(rp.orig_bytes)}B) "
+                    f"out of bounds (size=0x{len(pe_bytes):X}); requires stock firmware {baseline_version}"
+                )
+            actual_orig_prefix = pe_bytes[off : off + len(rp.orig_bytes)]
+            if actual_orig_prefix != rp.orig_bytes:
+                raise BaselineMismatchError(
+                    f"{drv_name}.efi: stock bytes mismatch before patching @ 0x{off:X} ({rp.source_label}): "
+                    f"got {actual_orig_prefix.hex()}, expected {rp.orig_bytes.hex()}; "
+                    f"requires stock firmware {baseline_version}"
+                )
+        rva = rp.rva
         collisions = [hex(r) for r in range(rva, rva + len(patch)) if r in relocs]
         if collisions:
             raise BaselineMismatchError(
@@ -700,11 +1252,15 @@ def apply_strict_configured_patches(
             )
         orig = bytes(buf[off : off + len(patch)])
         buf[off : off + len(patch)] = patch
-        records.append({
+        rec = {
             "offset": f"0x{off:05X}",
+            "kind": rp.kind,
             "orig_hex": orig.hex(),
             "patch_hex": patch.hex(),
-        })
+        }
+        if rp.note:
+            rec["note"] = rp.note
+        records.append(rec)
 
     out_bytes = bytes(buf)
     actual_sha = sha256_bytes(out_bytes)
@@ -875,18 +1431,28 @@ def generate_inf_text(base_name: str, file_guid: str, has_depex: bool) -> str:
 
 
 def compute_profile_extract_digest(cfg: dict, manifest: dict) -> str:
-    payload = {
+    patch_table = (cfg.get("verify") or {}).get("dxe_binary_patches") or {}
+    asm_files_sha256: dict[str, str] = {}
+    if isinstance(patch_table, dict):
+        for drv_name, raw_specs in sorted(patch_table.items()):
+            for norm in normalize_driver_patch_specs(cfg, drv_name, raw_specs):
+                if norm.asm_path is not None:
+                    rel = norm.asm_path.relative_to(ROOT).as_posix()
+                    asm_files_sha256[rel] = sha256_bytes(norm.asm_path.read_bytes())
+    payload: dict[str, Any] = {
         "device": cfg["device"],
         "package": cfg["package"],
         "intermediate_dtb_rel": resolve_intermediate_dtb_relpath(cfg),
         "firmware_extract": cfg.get("firmware_extract") or {},
-        "dxe_binary_patches": (cfg.get("verify") or {}).get("dxe_binary_patches") or {},
+        "dxe_binary_patches": patch_table,
         "omitted_dxe_guids": (cfg.get("verify") or {}).get("omitted_dxe_guids") or [],
         "required_raw_files": (cfg.get("verify") or {}).get("required_raw_files") or [],
         "dsc_inc_sha256": manifest["dsc_sha256"],
         "fdf_inc_sha256": manifest["fdf_sha256"],
         "dxe_specs": manifest["dxe_specs"],
     }
+    if asm_files_sha256:
+        payload["dxe_asm_files_sha256"] = asm_files_sha256
     return sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf-8"))
 
 
@@ -1180,7 +1746,8 @@ def extract_device_bundle(
     expected_raw_count = ext_cfg.get("expected_raw_files_count")
     source_sha_map = ext_cfg.get("source_dxe_sha256") or {}
     patched_sha_map: dict[str, str] = dict(ext_cfg.get("patched_dxe_sha256") or {})
-    patch_table: dict[str, list[list[str]]] = dict(vcfg.get("dxe_binary_patches") or {})
+    patch_table: dict[str, list] = dict(vcfg.get("dxe_binary_patches") or {})
+    validate_device_patch_table(cfg)
     required_raw_files = list(vcfg.get("required_raw_files") or [])
 
     rel_dtb_out = resolve_intermediate_dtb_relpath(cfg)
@@ -1338,6 +1905,7 @@ def extract_device_bundle(
             expected_source_sha256=source_sha_map.get(drv_dir),
             expected_patched_sha256=patched_sha_map.get(drv_dir),
             baseline_version=baseline_version,
+            cfg=cfg,
         )
         if recs:
             applied_patches[drv_dir] = recs

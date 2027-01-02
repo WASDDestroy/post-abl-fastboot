@@ -226,7 +226,7 @@ GitHub Actions 流水线拆分为四个职责清晰的工作流，并通过 `wor
 - [.github/workflows/build-firmware.yml](../.github/workflows/build-firmware.yml)（固件纯构建）：支持手动触发（`workflow_dispatch`）与复用调用（`workflow_call`），按 `devices`（逗号分隔的 `<soc>/<device>`）或 `include_all_devices` 解析目标矩阵，完成干净编译、多维度校验与产物归档，不再连带触发 Android OTA Bridge 模块构建。
 - [.github/workflows/build-ota.yml](../.github/workflows/build-ota.yml)（OTA 模块纯构建）：独立负责 Android OTA Bridge（`pabl_ota_bridge.zip`）的 WebUI 打包、NDK r29 交叉编译与宿主单元测试，支持手动单独运行及供 `release.yml` / `nightly.yml` 复用。
 - [.github/workflows/nightly.yml](../.github/workflows/nightly.yml)（Nightly 按需构建与不可变标签 Pre-release）：于每日 `UTC+8 00:00`（`cron: "0 16 * * *"`）自动触发，亦支持手动触发（含 `force_build_all`、`dry_run` 与 `base_sha` 覆盖）。由 `scripts/ci_plan.py nightly` 以最新 `nightly-*` 标签（首次迁移时自动回退至旧 `nightly` 标签）指向的提交作为基线执行 `git diff --no-renames`：
-  - 新增或修改单个设备适配（`config/devices/<soc>/<device>.json`、`src_overlay/Platforms/<Pkg>/Device/<device>/**`）：仅构建受影响的对应机型。
+  - 新增或修改单个设备适配（`config/devices/<soc>/<device>.json`、`src_overlay/Platforms/<Pkg>/Device/<device>/**`、`scripts/devices/<device>/**`）：仅构建受影响的对应机型。
   - 修改单个平台包、硅片或打包配置（如 `src_overlay/Platforms/WaipioPkg/**`、`src_overlay/Silicon/QC/Sm8450/**`、`src_overlay/build_cfg/sm8750.json`）：按设备 JSON 中的 `package` / `silicon` / `soc` 精准匹配受影响机型。
   - 修改全局固件共享层（`AndromedaPkg`、`QcomModulePkg`、`qcom_dxe_guids.json`、固件构建/校验/代码生成脚本、`VERSION` 等）：构建全部已配置机型。
   - 修改 OTA 模块路径（`android_ota/**`、`.github/workflows/build-ota.yml`）或固件与 OTA 跨界共享依赖（`NoAvbStockVbhRecord.c`、`QcomModulePkg/Include/**`、`gen_noavb_vbh_header.py`、`scripts/build.sh`、`VERSION`、`LICENSE`、`THIRD_PARTY_NOTICES.md`）：构建 OTA 模块（跨界文件同时触发全量固件）。
